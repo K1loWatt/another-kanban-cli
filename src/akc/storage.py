@@ -1,20 +1,40 @@
 from __future__ import annotations
 
+import json
 import logging
-from datetime import date, datetime
+import os
 from pathlib import Path
 
-from .models import Status, Task
+from .models import Task
 
 logger = logging.getLogger(__name__)
+_reported: set[Path] = set()  # archivos rotos ya apuntados en el log
 
-# Due-date priority escalation: the closer a task's due date, the more
-# priority it auto-gains (lower number = higher priority). Never loosens an
-# already-higher priority the user set by hand.
-DUE_SOON_DAYS = 5
-DUE_SOON_PRIORITY_CAP = 2
-DUE_URGENT_DAYS = 2
-DUE_URGENT_PRIORITY_CAP = 0
+
+class DataError(Exception):
+    """Un archivo del tablero (objectives.json, recurring.json) está roto.
+    No se sobrescribe: mejor parar que perder datos."""
+
+
+def load_json_list(path: Path) -> list:
+    """Lee una lista JSON; si el archivo está roto lanza DataError (y lo
+    apunta en el log) en vez de devolver [] y acabar machacándolo."""
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            raise ValueError("no es una lista")
+        return data
+    except Exception as exc:
+        logger.exception("no se pudo leer %s", path)
+        raise DataError(f"no se puede leer {path} ({exc}); arréglalo a mano, "
+                        "no se ha tocado") from exc
+
+
+def save_json_list(path: Path, items: list) -> None:
+    write_atomic(path, json.dumps(items, indent=2, ensure_ascii=False))
+    logger.info("guardado %s", path.name)
 
 
 def ensure_tasks_dir(tasks_dir: Path) -> Path:
@@ -22,28 +42,36 @@ def ensure_tasks_dir(tasks_dir: Path) -> Path:
     return tasks_dir
 
 
-def load_all_tasks(tasks_dir: Path) -> list[Task]:
+def load_all_tasks(tasks_dir: Path, broken: list[Path] | None = None) -> list[Task]:
+    """Carga todas las tareas. Un archivo que no se puede leer no tumba nada:
+    se salta, se apunta en el log y, si se pasa `broken`, se añade ahí."""
     tasks: list[Task] = []
     for path in sorted(tasks_dir.glob("*.md")):
         try:
             text = path.read_text(encoding="utf-8")
             tasks.append(Task.from_markdown(text, path=path))
         except Exception:
-            logger.exception("Failed to parse task file: %s", path)
+            if path not in _reported:
+                _reported.add(path)
+                logger.exception("no se pudo cargar la tarea %s", path)
+            if broken is not None:
+                broken.append(path)
     return tasks
 
 
-def load_active_tasks(tasks_dir: Path) -> list[Task]:
-    """Igual que `load_all_tasks` pero sin las tareas archivadas — lo que
-    usa el tablero y todos sus cálculos (WIP, métricas, bloqueos, etc).
-    Una tarea archivada nunca se borra del disco, solo deja de contar."""
-    return [t for t in load_all_tasks(tasks_dir) if not t.archived]
+def write_atomic(path: Path, text: str) -> None:
+    """Escribe en un temporal y lo renombra: si algo falla a medias, el
+    archivo anterior sigue intacto."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def save_task(tasks_dir: Path, task: Task) -> Task:
     if task.path is None:
         task.path = tasks_dir / task.filename()
-    task.path.write_text(task.to_markdown(), encoding="utf-8")
+    write_atomic(task.path, task.to_markdown())
+    logger.info("guardada %s (%s) en %s", task.id, task.status.value, task.path.name)
     return task
 
 
@@ -55,62 +83,3 @@ def migrate_missing_objectives(tasks_dir: Path, tasks: list[Task], default_objec
         if not task.objective:
             task.objective = default_objective
             save_task(tasks_dir, task)
-
-
-def escalate_due_dates(
-    tasks_dir: Path,
-    tasks: list[Task],
-    due_soon_days: int = DUE_SOON_DAYS,
-    due_soon_cap: int = DUE_SOON_PRIORITY_CAP,
-    due_urgent_days: int = DUE_URGENT_DAYS,
-    due_urgent_cap: int = DUE_URGENT_PRIORITY_CAP,
-) -> list[Task]:
-    """Auto-raise priority as a task's due date approaches; runs on every reload.
-
-    Within `due_urgent_days` of the deadline (or overdue): priority capped at
-    `due_urgent_cap`. Within `due_soon_days`: capped at `due_soon_cap`. A task
-    that is already more important than its cap (lower number) is left
-    untouched — this only ever raises priority.
-    """
-    today = date.today()
-    changed: list[Task] = []
-    for task in tasks:
-        if not task.due_date or task.status == Status.DONE:
-            continue
-        days_left = (task.due_date - today).days
-        if days_left <= due_urgent_days:
-            cap = due_urgent_cap
-        elif days_left <= due_soon_days:
-            cap = due_soon_cap
-        else:
-            continue
-        if task.priority > cap:
-            task.priority = cap
-            task.updated_at = datetime.now()
-            save_task(tasks_dir, task)
-            changed.append(task)
-    return changed
-
-
-def archive_task(tasks_dir: Path, task: Task) -> None:
-    """"Elimina" una tarea del tablero sin tocar el archivo: solo la marca
-    como archivada. El .md se queda en disco para siempre; "d" ya no borra
-    nada."""
-    task.archived = True
-    save_task(tasks_dir, task)
-
-
-def unarchive_task(tasks_dir: Path, task: Task) -> None:
-    task.archived = False
-    save_task(tasks_dir, task)
-
-
-def dir_signature(tasks_dir: Path) -> tuple:
-    entries = []
-    for path in sorted(tasks_dir.glob("*.md")):
-        try:
-            stat = path.stat()
-            entries.append((path.name, stat.st_mtime_ns, stat.st_size))
-        except FileNotFoundError:
-            continue
-    return tuple(entries)

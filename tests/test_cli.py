@@ -15,7 +15,7 @@ import pytest
 from fixture_board import NUMERIC_ID, write_board
 
 from akc import cli, frontmatter
-from akc.board import Board
+from akc.board import MAX_TASK_SEQ, Board, is_task_id, task_id_from_seq, task_seq
 from akc.models import ServiceClass, Status
 
 # Orden que da el código ORIGINAL de la TUI (KanbanApp._panel_tasks /
@@ -58,7 +58,7 @@ def test_panel_order_matches_tui(d):
 
 
 def test_listings_use_panel_order(d, capsys):
-    for cmd, expected in (("refine", REFINE), ("batch", BATCH), ("work", WORK)):
+    for cmd, expected in (("refine", REFINE), ("todo", BATCH), ("doing", WORK)):
         akc(d, cmd)
         assert first_column(capsys.readouterr().out) == expected
 
@@ -99,7 +99,7 @@ def test_listing_by_objective_keeps_order(d, capsys):
 def test_aliases_obj_and_add(d, capsys):
     assert akc(d, "obj") == 0
     out = capsys.readouterr().out
-    assert out.splitlines()[0].split() == ["OBJETIVO", "PRIORIDAD", "ESTADO", "PODREDUMBRE"]
+    assert out.splitlines()[0].split() == ["ID", "OBJETIVO", "PRIORIDAD", "ESTADO", "PODREDUMBRE"]
     assert akc(d, "obj", "pause", "Web") == 0
     assert akc(d, "add", "-y", "--title", "X", "-c", "ok") == 0
 
@@ -116,85 +116,177 @@ def test_order_same_with_old_hex_ids(tmp_path):
 # ── ids incrementales ────────────────────────────────────────────────────
 
 
-def test_migration_gives_numeric_ids_and_updates_blocked_by(tmp_path):
+def test_migration_gives_letter_ids_and_updates_blocked_by(tmp_path):
     d = write_board(tmp_path / "t", numeric=False)
     b = Board(d)
     ids = [t.id for t in b.all_tasks]
-    assert all(i.isdigit() for i in ids) and len(set(ids)) == len(ids)
+    assert all(is_task_id(i) for i in ids) and len(set(ids)) == len(ids)
     blocked = next(t for t in b.tasks if t.title == "libro bloqueada")
     blocker = next(t for t in b.tasks if t.title == "libro refinada")
     assert blocked.blocked_by == blocker.id
     assert Board(d).renumbered == 0  # solo la primera vez
 
 
-def test_new_tui_task_gets_next_number(d):
+def test_old_numeric_ids_keep_their_number(d):
+    # los ids numéricos de la versión anterior: 12 → a12, 1000 → b1
+    for f in d.glob("*.md"):
+        text = f.read_text()
+        for old, new in (("id: a", "id: "), ("blocked_by: a", "blocked_by: ")):
+            text = text.replace(old, new)
+        f.write_text(text)
+    b = Board(d)
+    assert b.renumbered == len(N)
+    assert [t.id for t in b.panel_tasks(Status.BACKLOG)] == REFINE
+    assert task_id_from_seq(1000) == "b1" and task_seq("b1") == 1000
+    assert task_id_from_seq(MAX_TASK_SEQ) == "z999" and MAX_TASK_SEQ == 25974
+
+
+def test_new_tui_task_gets_next_id(d):
     (d / "x.md").write_text("---\nid: abcdef12\ntitle: de la TUI\nobjective: Web\n---\n\nx\n")
     b = Board(d)
     assert b.renumbered == 1
-    assert b.find_task(str(len(N) + 1)).title == "de la TUI"
+    assert b.find_task(f"a{len(N) + 1}").title == "de la TUI"
 
 
-def test_numeric_ids_are_exact(d, capsys):
-    assert akc(d, "done", "99") == 1  # no hay 99; nunca se toma la 9 o la 99x
+def test_ids_are_exact_and_case_insensitive(d, capsys):
+    assert akc(d, "show", "a9") == 0
+    assert akc(d, "show", "A9") == 0
+    assert akc(d, "show", "9") == 1 and akc(d, "show", "a") == 1
 
 
 # ── flujo ────────────────────────────────────────────────────────────────
 
 
-def test_refine_by_id(d):
-    assert akc(d, "refine", REFINE[2], REFINE[0]) == 0
+def test_refine_only_lists_and_old_commands_are_gone(d):
+    for args in (["refine", REFINE[0]], ["batch"], ["work"]):
+        with pytest.raises(SystemExit):
+            akc(d, *args)
+
+
+def test_todo_moves_from_refine(d, capsys):
+    assert akc(d, "todo", REFINE[2], REFINE[0]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"{i}  todo  {Board(d).find_task(i).title}" for i in (REFINE[0], REFINE[2])]
     b = Board(d)
     for tid in (REFINE[0], REFINE[2]):
         assert b.find_task(tid).status == Status.REFINED
         assert b.find_task(tid).refined_at == date.today()
 
 
-def test_refine_rejects_task_not_in_listing(d, capsys):
-    assert akc(d, "refine", N["r0000001"]) == 1
-    assert "no está en este listado" in capsys.readouterr().err
+def test_moves_only_from_previous_column(d, capsys):
+    assert akc(d, "todo", N["r0000001"]) == 1  # ya está en todo
+    assert f"{N['r0000001']} (todo) no está en «akc refine»" in capsys.readouterr().err
+    assert akc(d, "doing", REFINE[0]) == 1  # está en refine, no en todo
+    assert akc(d, "done", BATCH[0]) == 1  # está en todo, no en doing
+    # si una falla no se mueve ninguna
+    assert akc(d, "todo", REFINE[0], N["r0000001"]) == 1
+    assert Board(d).find_task(REFINE[0]).status == Status.BACKLOG
 
 
-def test_batch_respects_wip_in_panel_order(tmp_path, capsys):
-    d = write_board(tmp_path / "t", global_wip=4)  # 3 en curso: cabe 1 no-expedito
-    assert akc(d, "batch", N["r0000001"], N["r0000002"], N["r0000004"]) == 0
-    b = Board(d)
-    assert b.find_task(N["r0000002"]).status == Status.DOING  # va antes en el orden
-    assert b.find_task(N["r0000001"]).status == Status.REFINED  # ya no hay hueco
-    assert b.find_task(N["r0000004"]).status == Status.DOING  # expedito: su propio límite
-    assert "no entra" in capsys.readouterr().err
+def test_doing_has_no_wip_limit(d, capsys):
+    assert akc(d, "doing", *BATCH) == 0  # ya hay 3 en curso: sin límite entran todas
+    assert capsys.readouterr().out.splitlines() == [
+        f"{i}  doing  {Board(d).find_task(i).title}" for i in BATCH]  # en el orden de todo
+    assert all(Board(d).find_task(i).status == Status.DOING for i in BATCH)
 
 
-def test_work_and_done(d):
-    assert akc(d, "work", WORK[0]) == 0
-    assert akc(d, "done", N["b0000001"]) == 0
+def test_done_moves_from_doing_and_lists(d, capsys):
+    assert akc(d, "done", WORK[0], WORK[1]) == 0
     b = Board(d)
     assert b.find_task(WORK[0]).status == Status.DONE
-    assert b.find_task(N["b0000001"]).completed_at == date.today()
+    assert b.find_task(WORK[0]).completed_at == date.today()
+    capsys.readouterr()
+    assert akc(d, "done") == 0
+    listed = first_column(capsys.readouterr().out)
+    assert set(listed[:2]) == {WORK[0], WORK[1]}  # las de hoy primero
+
+
+def test_status_todo_name(d, capsys):
+    assert akc(d, "mv", REFINE[0], "todo") == 0
+    assert Board(d).find_task(REFINE[0]).status == Status.REFINED
+    capsys.readouterr()
+    akc(d, "ls", "-s", "todo")
+    assert all(" todo " in l for l in capsys.readouterr().out.splitlines()[1:])
 
 
 def test_mv_blocked_refused(d, capsys):
     assert akc(d, "mv", N["b0000008"], "doing") == 1
-    assert "Bloqueada" in capsys.readouterr().err
+    assert "bloqueada por" in capsys.readouterr().err
 
 
 # ── objetivos y repetitivas ──────────────────────────────────────────────
 
 
 def test_objective_commands(d, capsys):
-    # el fixture ya tiene 5 activos y el tope por defecto es 4
-    assert akc(d, "objective", "add", "Nuevo", "Una descripción", "-p", "1") == 1
-    assert "objetivos activos" in capsys.readouterr().err
-    assert akc(d, "settings", "set", "max_active_objectives", "6") == 0
+    # sin tope de objetivos activos (el fixture ya tiene 5)
     assert akc(d, "objective", "add", "Nuevo", "Una descripción", "-p", "1") == 0
     capsys.readouterr()
     assert akc(d, "objective", "pause", "Web") == 0
     assert akc(d, "objective", "priority", "infra", "0") == 0
     akc(d, "objective")
     out = capsys.readouterr().out
-    rows = {l.split()[0]: l.split()[1:4] for l in out.splitlines()[3:]}  # tras la cabecera
-    assert rows["Web"] == ["P0", "apagado", "-"]
-    assert rows["Infra"][:2] == ["P0", "activo"] and rows["Infra"][2].endswith("%")
-    assert rows["Nuevo"][:2] == ["P1", "activo"]
+    lines = out.splitlines()[2:]
+    assert lines[0].split() == ["ID", "OBJETIVO", "PRIORIDAD", "ESTADO", "PODREDUMBRE"]
+    rows = {l.split()[1]: l.split()[:1] + l.split()[2:5] for l in lines[1:]}
+    assert rows["Web"] == [OBJ_ID["Web"], "P0", "apagado", "-"]
+    assert rows["Infra"][:3] == [OBJ_ID["Infra"], "P0", "activo"] and rows["Infra"][3].endswith("%")
+    assert rows["Nuevo"][:3] == ["7", "P1", "activo"]  # siguiente número libre
+
+
+# Ids que la migración da a los objetivos del fixture (por fecha de creación).
+OBJ_ID = {"Infra": "1", "Gemelo": "2", "Web": "3", "Apagado": "4", "Libro": "5", "Salud": "6"}
+
+
+def test_objective_ids_migrated(d, capsys):
+    assert akc(d, "objective") == 0
+    assert "ids numéricos a 6 objetivo(s)" in capsys.readouterr().err
+    data = json.loads((d / "objectives.json").read_text())
+    assert {o["name"]: o["id"] for o in data} == OBJ_ID
+    assert akc(d, "objective") == 0
+    assert "objetivo" not in capsys.readouterr().err  # solo la primera vez
+    # el id vale donde se pide un objetivo, y nunca como prefijo de otro
+    assert akc(d, "objective", "priority", OBJ_ID["Salud"], "2") == 0
+    assert Board(d).find_objective("Salud").priority == 2
+    assert akc(d, "refine", "-o", OBJ_ID["Web"]) == 0
+    ids = [l.split()[0] for l in capsys.readouterr().out.splitlines()[2:]]
+    assert ids == [i for i in REFINE if Board(d).find_task(i).objective == "Web"]
+
+
+def test_objective_tasks(d, capsys):
+    akc(d, "objective")
+    capsys.readouterr()
+    assert akc(d, "objective", "tasks", OBJ_ID["Web"]) == 0
+    by_id = capsys.readouterr().out
+    assert akc(d, "ls", "-o", "Web") == 0
+    assert capsys.readouterr().out == by_id
+    rows = by_id.splitlines()
+    assert rows[0].split()[:3] == ["ID", "TAREA", "ESTADO"]
+    assert all(" Web " in r for r in rows[1:])
+    # paginación y filtro de estado
+    assert akc(d, "obj", "tasks", "web", "--per-page", "2") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert len(out) == 4 and out[-1].startswith("página 1/")
+    assert out[1:3] == rows[1:3]
+    assert akc(d, "obj", "tasks", "Web", "--per-page", "2", "--page", "2") == 0
+    assert capsys.readouterr().out.splitlines()[1:3] == rows[3:5]
+    assert akc(d, "obj", "tasks", "Web", "-s", "backlog") == 0
+    assert all(" backlog " in r for r in capsys.readouterr().out.splitlines()[1:])
+    assert akc(d, "obj", "tasks", "99") == 1
+    assert "No hay ningún objetivo" in capsys.readouterr().err
+
+
+def test_default_tasks_dir_is_akc_home(tmp_path, monkeypatch):
+    from akc import config
+    monkeypatch.delenv("AKC_TASKS_DIR", raising=False)
+    monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "akc" / "config.json")
+    monkeypatch.setattr(config, "DEFAULT_TASKS_DIR", tmp_path / "akc" / "tasks")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".local" / "bin" / "KanbanTasks").mkdir(parents=True)  # la de la TUI
+    assert config.get_tasks_dir() == tmp_path / "akc" / "tasks"
+    config.save_tasks_dir(tmp_path / "otra")
+    assert config.get_tasks_dir() == tmp_path / "otra"
+    monkeypatch.setenv("AKC_TASKS_DIR", str(tmp_path / "env"))
+    assert config.get_tasks_dir() == tmp_path / "env"
 
 
 def test_repetitive_commands(d, capsys):
@@ -247,7 +339,7 @@ def test_new_asks_fields_then_vim(d, tmp_path, monkeypatch, capsys):
     assert "Objetivo (Web, Libro, Infra, Gemelo, Salud, Apagado)" in out
     assert "Fecha límite (DD/MM/AAAA, obligatoria):" in out
     assert "un número del 0 al 5" in out and "formato DD/MM/AAAA" in out
-    t = Board(d).find_task(str(len(N) + 1))
+    t = Board(d).find_task(f"a{len(N) + 1}")
     assert (t.title, t.objective, t.service_class, t.priority) == ("Escribir tests", "Infra", ServiceClass.FIXED_DATE, 1)
     assert t.due_date == date(2027, 12, 24) and t.labels == ["qa", "ci"]
     assert t.description == "La descripción." and t.acceptance_criteria == "Pasan en CI."
@@ -261,7 +353,7 @@ def test_new_reasks_after_invalid_characters(d, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(answers) + "\n"))
     assert akc(d, "new") == 0
     assert "carácter no válido" in capsys.readouterr().out
-    assert Board(d).find_task(str(len(N) + 1)).due_date is None
+    assert Board(d).find_task(f"a{len(N) + 1}").due_date is None
 
 
 def test_new_cancelled_in_vim(d, tmp_path, monkeypatch):
@@ -273,15 +365,16 @@ def test_new_cancelled_in_vim(d, tmp_path, monkeypatch):
 
 
 def test_edit_invalid_reopens_then_fixes(d, tmp_path, monkeypatch):
-    # 1ª vez: pasa a doing con el WIP lleno → error; 2ª vez: se queda en refined.
+    # 1ª vez: se deja sin criterio de aceptación → error; 2ª vez: se arregla.
     _fake_editor(tmp_path, monkeypatch, """
         import sys
         p = sys.argv[1]
         s = open(p).read()
         if '# ERROR' in s:
-            s = s.replace('status: doing', 'status: refined').replace('title: infra refinada', 'title: cambiada')
+            s = s.replace('title: infra refinada', 'title: cambiada') + '\\nHecho cuando pase.\\n'
         else:
-            s = s.replace('status: refined', 'status: doing')
+            s = s.split('## Criterio de aceptación')[0] + '## Criterio de aceptación\\n'
+
         open(p, 'w').write(s)
     """)
     tid = N["r0000001"]
@@ -309,9 +402,9 @@ def test_edit_with_flags_no_vim(d, monkeypatch):
 
 
 def test_edit_flags_check_rules(d, capsys):
-    assert akc(d, "edit", N["r0000001"], "-s", "doing") == 1  # WIP lleno
-    assert "WIP" in capsys.readouterr().err
-    assert Board(d).find_task(N["r0000001"]).status == Status.REFINED
+    assert akc(d, "edit", N["b0000008"], "-s", "doing") == 1  # bloqueada
+    assert "bloqueada por" in capsys.readouterr().err
+    assert Board(d).find_task(N["b0000008"]).status == Status.BACKLOG
     assert akc(d, "edit", N["b0000001"], "--blocked-by", N["r0000003"]) == 1  # otro objetivo
     with pytest.raises(SystemExit):
         akc(d, "edit", N["b0000001"], "-p", "9")
@@ -323,7 +416,7 @@ def test_new_with_flags(d, monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))  # no debe preguntar nada
     assert akc(d, "new", "-y", "--title", "Pagar luz", "--type", "fixed_date",
               "--due", "24/12/2027", "-o", "salud", "-c", "Recibo pagado") == 0
-    t = Board(d).find_task(str(len(N) + 1))
+    t = Board(d).find_task(f"a{len(N) + 1}")
     assert (t.title, t.objective, t.due_date, t.priority) == ("Pagar luz", "Salud", date(2027, 12, 24), 3)
     assert t.acceptance_criteria == "Recibo pagado" and t.status == Status.BACKLOG
     assert akc(d, "new", "-y", "--title", "Sin fecha", "--type", "fixed_date", "-c", "x") == 1
@@ -337,7 +430,7 @@ def test_new_flags_skip_only_those_questions(d, tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Título" not in out and "Objetivo" not in out and "Tipo" not in out
     assert "Prioridad" in out and "Estado" in out
-    t = Board(d).find_task(str(len(N) + 1))
+    t = Board(d).find_task(f"a{len(N) + 1}")
     assert (t.objective, t.service_class, t.acceptance_criteria) == ("Web", ServiceClass.INTANGIBLE, "Pasan en CI.")
 
 
@@ -351,15 +444,15 @@ def test_help_explains_ids(capsys):
     with pytest.raises(SystemExit):
         cli.main(["done", "-h"])
     out = capsys.readouterr().out
-    assert out.startswith("usage: akc done [-h] <id> [<id> ...]")
-    assert "the number on the left of every listing" in out
+    assert out.startswith("usage: akc done [-h]")
+    assert "[<id> ...]" in out and "id of a task in the doing list (akc doing)" in out
 
 
 def test_help_command_and_group_helps(capsys):
     assert cli.main(["help", "objective"]) == 0
     out = capsys.readouterr().out
     assert "usage: akc objective [<subcommand>] [<args>]" in out
-    assert "priority <name> <0-5>" in out
+    assert "priority <objective> <0-5>" in out and "tasks <objective>" in out
     assert cli.main(["help", "repetitive"]) == 0
     assert "add <name> <days>" in capsys.readouterr().out
     assert cli.main(["help", "nope"]) == 1
@@ -382,3 +475,59 @@ def test_frontmatter_compatible_with_pyyaml():
         assert frontmatter.parse(ours) == meta, v
         theirs = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True)
         assert frontmatter.parse(theirs) == meta, v  # leemos lo que escribe la TUI
+
+
+# ── resiliencia, log y errores en rojo ──────────────────────────────────
+
+
+def test_broken_task_is_skipped_and_logged(d, capsys):
+    from akc import config
+    (d / "rota.md").write_bytes(b"---\nid: a999\ntitle: \xff\xfe\n---\n")
+    (d / "rota2.md").write_text("---\ncreated_at: 2026-99-99\nid: a998\n---\n\nx\n")
+    assert akc(d, "refine") == 0
+    out, err = capsys.readouterr()
+    assert first_column(out) == REFINE  # el resto se carga igual
+    assert "no se puede leer rota.md" in err and "no se puede leer rota2.md" in err
+    log = config.LOG_PATH.read_text()
+    assert "no se pudo cargar la tarea" in log and "rota.md" in log
+    assert (d / "rota.md").read_bytes().startswith(b"---\nid: a999")  # no se toca
+
+
+def test_broken_objectives_file_is_not_overwritten(d, capsys):
+    (d / "objectives.json").write_text("[{roto")
+    assert akc(d, "objective", "add", "X", "y") == 1
+    assert "no se puede leer" in capsys.readouterr().err
+    assert (d / "objectives.json").read_text() == "[{roto"
+
+
+def test_unexpected_error_is_red_logged_and_no_traceback(d, capsys, monkeypatch):
+    from akc import config
+    monkeypatch.setattr(cli, "cmd_refine", lambda b, a: 1 / 0)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
+    assert akc(d, "refine") == 1
+    err = capsys.readouterr().err
+    assert "\x1b[31merror: division by zero" in err and "Traceback" not in err
+    assert "ZeroDivisionError" in config.LOG_PATH.read_text()
+
+
+def test_move_errors_are_red_on_a_terminal(d, capsys, monkeypatch):
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
+    assert akc(d, "doing", REFINE[0]) == 1
+    assert "\x1b[31merror: la tarea" in capsys.readouterr().err
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert akc(d, "doing", REFINE[0]) == 1
+    err = capsys.readouterr().err
+    assert "error: la tarea" in err and "\x1b[" not in err
+
+
+def test_moves_are_logged(d):
+    from akc import config
+    assert akc(d, "todo", REFINE[0]) == 0
+    assert f"tarea {REFINE[0]}: backlog → refined" in config.LOG_PATH.read_text()
+
+
+def test_settings_only_tasks_dir(d, capsys):
+    assert akc(d, "settings") == 0
+    keys = [l.split("=")[0] for l in capsys.readouterr().out.splitlines()]
+    assert keys == ["tasks_dir", "log"]
+    assert akc(d, "settings", "set", "global_wip_limit", "2") == 1

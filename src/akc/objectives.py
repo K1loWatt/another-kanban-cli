@@ -1,19 +1,16 @@
 from __future__ import annotations
 
-import json
-import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from re import sub as re_sub
 
-logger = logging.getLogger(__name__)
+from . import storage
+
 
 OBJECTIVES_FILENAME = "objectives.json"
-MAX_ACTIVE_OBJECTIVES = 4
 DEFAULT_OBJECTIVE_NAME = "General"
-EXPEDITE_DOING_LIMIT = 2
 PRIORITY_MIN = 0
 PRIORITY_MAX = 5
 PRIORITY_DEFAULT = 3
@@ -21,10 +18,6 @@ PRIORITY_DEFAULT = 3
 
 def _clamp_priority(value: int) -> int:
     return max(PRIORITY_MIN, min(PRIORITY_MAX, value))
-
-
-class TooManyActiveObjectives(Exception):
-    pass
 
 
 def _slugify(text: str) -> str:
@@ -104,23 +97,11 @@ def _path(tasks_dir: Path) -> Path:
 
 
 def load_objectives(tasks_dir: Path) -> list[Objective]:
-    path = _path(tasks_dir)
-    if not path.exists():
-        return []
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return [Objective.from_dict(item) for item in raw]
-    except Exception:
-        logger.exception("Failed to parse objectives file: %s", path)
-        return []
+    return [Objective.from_dict(item) for item in storage.load_json_list(_path(tasks_dir))]
 
 
 def save_objectives(tasks_dir: Path, objectives: list[Objective]) -> None:
-    path = _path(tasks_dir)
-    path.write_text(
-        json.dumps([o.to_dict() for o in objectives], indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    storage.save_json_list(_path(tasks_dir), [o.to_dict() for o in objectives])
 
 
 def active_objectives(objectives: list[Objective]) -> list[Objective]:
@@ -141,7 +122,7 @@ def ensure_default_objective(tasks_dir: Path) -> list[Objective]:
     if _path(tasks_dir).exists():
         return load_objectives(tasks_dir)
     objectives = [
-        Objective(name=DEFAULT_OBJECTIVE_NAME, description="Objetivo general por defecto.")
+        Objective(id="1", name=DEFAULT_OBJECTIVE_NAME, description="Objetivo general por defecto.")
     ]
     save_objectives(tasks_dir, objectives)
     return objectives
@@ -153,14 +134,11 @@ def add_objective(
     description: str,
     reason: str = "",
     priority: int = PRIORITY_DEFAULT,
-    max_active: int = MAX_ACTIVE_OBJECTIVES,
 ) -> Objective:
     objectives = load_objectives(tasks_dir)
-    if len(active_objectives(objectives)) >= max_active:
-        raise TooManyActiveObjectives(
-            f"Ya hay {max_active} objetivos activos. Cierra uno antes de crear otro."
-        )
+    numbers = [int(o.id) for o in objectives if o.id.isdigit()]
     objective = Objective(
+        id=str(max(numbers, default=0) + 1),
         name=name.strip(),
         description=description.strip(),
         reason=reason.strip(),
@@ -205,14 +183,8 @@ def delete_objective(tasks_dir: Path, objective_id: str) -> None:
     save_objectives(tasks_dir, objectives)
 
 
-def reopen_objective(
-    tasks_dir: Path, objective_id: str, max_active: int = MAX_ACTIVE_OBJECTIVES
-) -> None:
+def reopen_objective(tasks_dir: Path, objective_id: str) -> None:
     objectives = load_objectives(tasks_dir)
-    if len(active_objectives(objectives)) >= max_active:
-        raise TooManyActiveObjectives(
-            f"Ya hay {max_active} objetivos activos. Cierra uno antes de reabrir otro."
-        )
     for objective in objectives:
         if objective.id == objective_id:
             objective.status = "active"
@@ -224,8 +196,7 @@ def reopen_objective(
 def pause_objective(tasks_dir: Path, objective_id: str) -> None:
     """Apaga un objetivo activo: sigue como carril al final del tablero (se
     puede seguir documentando/creando/editando tareas en él) pero deja de
-    contar para el máximo de objetivos activos ni para la cadencia de
-    intangibles."""
+    pudrirse y sus tareas no salen en refine ni en todo."""
     objectives = load_objectives(tasks_dir)
     for objective in objectives:
         if objective.id == objective_id and objective.is_active:
@@ -234,14 +205,8 @@ def pause_objective(tasks_dir: Path, objective_id: str) -> None:
     save_objectives(tasks_dir, objectives)
 
 
-def unpause_objective(
-    tasks_dir: Path, objective_id: str, max_active: int = MAX_ACTIVE_OBJECTIVES
-) -> None:
+def unpause_objective(tasks_dir: Path, objective_id: str) -> None:
     objectives = load_objectives(tasks_dir)
-    if len(active_objectives(objectives)) >= max_active:
-        raise TooManyActiveObjectives(
-            f"Ya hay {max_active} objetivos activos. Cierra o apaga uno antes de encender otro."
-        )
     for objective in objectives:
         if objective.id == objective_id and objective.is_paused:
             objective.status = "active"

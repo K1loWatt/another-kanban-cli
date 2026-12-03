@@ -27,16 +27,24 @@ La ayuda está en inglés: `akc -h`, `akc <command> -h`, `akc help <command>`
 
 ## Flujo
 
-```
-backlog --refine--> refined --batch--> doing --work/done--> done
+Cada orden es una columna. Sin ids, la lista. Con ids, mete en ella tareas de
+la columna anterior. Se pueden pasar varias de golpe.
 
-akc refine            lista las pendientes en orden
-akc refine 12 15      pasa la 12 y la 15 a refined
-akc batch             lista las refinadas en orden
-akc batch 15          pasa la 15 a doing (si el WIP lo permite)
-akc work              lista las que están en curso
-akc work 15           la marca como done (igual que akc done 15)
 ```
+refine --todo <id>--> todo --doing <id>--> doing --done <id>--> done
+
+akc refine            lista las que hay que refinar, en orden
+akc todo a12 a15      pasa la a12 y la a15 (de refine) a todo
+akc todo              lista las de todo, en orden
+akc doing a15         empieza la a15 (de todo), si no está bloqueada
+akc doing             lista las que están en curso
+akc done a15 a16      termina la a15 y la a16 (de doing)
+akc done              lista las terminadas, la más reciente primero
+```
+
+Si alguna de las tareas no está en la columna anterior, no se mueve ninguna.
+Para saltar columnas está `akc mv <id> <estado>`. En el archivo, "todo" sigue
+llamándose `refined`, como en la TUI.
 
 Los listados son tablas con cabecera: `ID  TAREA  OBJETIVO  PODREDUMBRE`
 (cuánto lleva el objetivo sin terminar nada: 100% = su plazo entero, que va de
@@ -44,9 +52,11 @@ Los listados son tablas con cabecera: `ID  TAREA  OBJETIVO  PODREDUMBRE`
 y `-o <objetivo>` para ver solo las de un objetivo (`akc refine -o Web`,
 `akc ls -o Web`).
 
-Cada tarea tiene un id numérico (1, 2, 3…), el número que sale a la izquierda
-en los listados. Las tareas antiguas, y las que cree la TUI, reciben su
-número automáticamente; los `blocked_by` se actualizan.
+Cada tarea tiene un id de una letra y hasta 3 cifras: a1…a999, b1…b999, …
+z999 (26 × 999 = 25 974 ids). Es lo que sale a la izquierda en los listados;
+las mayúsculas dan igual. Las tareas con id numérico de versiones anteriores
+conservan su número (12 → a12) y las que cree la TUI reciben el siguiente
+libre; los `blocked_by` se actualizan.
 
 Orden de los listados (el mismo que en los paneles de la TUI): primero las
 que tienen fecha límite; luego el objetivo más abandonado y, si empatan, el
@@ -58,9 +68,8 @@ más prioritario; luego la fecha más cercana; luego la prioridad de la tarea.
 akc new  (o akc add)             pregunta los campos y abre vim para el resto
 akc edit ID                     abre el .md en vim
 akc show ID                     imprime el .md
-akc ls [-o OBJ] [-s ESTADO] [-a]   id  estado  objetivo  título
-akc mv ID ESTADO                backlog | refined | doing | done
-akc done ID...
+akc ls [-o OBJ] [-s ESTADO] [-a]   id  tarea  estado  objetivo  podredumbre
+akc mv ID ESTADO                backlog | todo | doing | done
 akc archive ID... / akc unarchive ID...
 ```
 
@@ -70,7 +79,7 @@ Los campos se pueden dar con flags, en `akc new` y en `akc edit`:
 `-c/--criteria`. Con `""` se vacía un campo (`--due ""`).
 
 ```
-akc edit 12 -p 1 --due 24/12/2026        cambia solo esos campos, sin vim
+akc edit a12 -p 1 --due 24/12/2026       cambia solo esos campos, sin vim
 akc new --title "Revisar logs" -o Web    pregunta solo lo que falta
 akc new -y --title "Pagar luz" --type fixed_date --due 24/12/2026 -c "Recibo pagado"
 ```
@@ -84,17 +93,23 @@ Al guardar en vim se valida la tarea. Si algo falla, vim se reabre con
 `# ERROR:` en la primera línea. Para cancelar, sal con `:cq`. Para usar otro
 editor, define `AKC_EDITOR`.
 
-Tipos: `standard`; `fixed_date` (necesita fecha); `expedite` (urgente, con su
-propio límite de WIP); `intangible`.
+Tipos: `standard`; `fixed_date` (necesita fecha); `expedite` (urgente);
+`intangible` (importante pero no urgente). No hay límites de WIP ni de
+objetivos activos: lo único que impide empezar una tarea es que esté
+bloqueada (`blocked_by` una tarea sin terminar).
 
 ## Objetivos (`akc objective` o `akc obj`)
 
 ```
-akc objective                                   nombre  prioridad  estado
+akc objective                                   id  nombre  prioridad  estado  podredumbre
 akc objective add NOMBRE "descripción" [-p 0-5] [-r "por qué"]
-akc objective pause | resume | close | reopen | delete NOMBRE
-akc objective priority NOMBRE 0-5
+akc objective tasks OBJ [-s ESTADO] [-a] [--page N]   sus tareas, paginadas
+akc objective pause | resume | close | reopen | delete OBJ
+akc objective priority OBJ 0-5
 ```
+
+Los objetivos también tienen id numérico (1, 2, 3…). Donde se pide un objetivo
+(`OBJ`, `-o`) vale el id o el nombre: `akc obj tasks 2`, `akc refine -o Web`.
 
 ## Repetitivas
 
@@ -109,14 +124,28 @@ akc repetitive rm ID...
 
 ```
 akc metrics [-d DÍAS] [-W ANCHO] [-H ALTO] [-o OBJ]
-akc settings
-akc settings set global_wip_limit 2
+akc settings                                  muestra tasks_dir y dónde está el log
 akc settings set tasks_dir ~/MEGA/KanbanTasks
 ```
 
-Carpeta de tareas, por prioridad: `--tasks-dir`, `AKC_TASKS_DIR`,
-`KANBAN_TUI_TASKS_DIR`, `~/.akc/config.json`, `~/.config/kanban-tui/config.json`,
-`~/.local/bin/KanbanTasks` (la de la TUI, si existe), `~/.akc/tasks`.
+El único ajuste es `tasks_dir`. El `settings.json` de la TUI se ignora.
+
+Carpeta de tareas, por prioridad: `--tasks-dir`, `AKC_TASKS_DIR`, `tasks_dir`
+en `~/.akc/config.json`, y si no, `~/.akc/tasks` (una carpeta nueva). Para usar
+el tablero de la TUI: `akc settings set tasks_dir ~/.local/bin/KanbanTasks`.
+
+## Errores y log
+
+Todo queda apuntado en `~/.akc/akc.log`: cada orden, cada cambio de columna y
+cada error con su traza. El log rota solo a los 512 KB.
+
+- Si una tarea no se puede leer (archivo roto), se ignora y se avisa. El resto
+  del tablero funciona igual y el archivo no se toca.
+- Si `objectives.json` o `recurring.json` están rotos, akc para con un error y
+  no los sobrescribe.
+- Los errores (no se puede mover una tarea, está bloqueada, id que no existe,
+  fallo inesperado…) salen en rojo por stderr. Si se redirige la salida o
+  existe `NO_COLOR`, salen sin color.
 
 ## Desarrollo
 
@@ -137,7 +166,7 @@ Para publicar una versión: sube `__version__` en `src/akc/__init__.py` (y
 `version` en `pyproject.toml`), haz commit en `main` y crea el tag:
 
 ```
-git tag v3.2.0 && git push origin v3.2.0
+git tag v3.3.0 && git push origin v3.3.0
 ```
 
 El workflow `.github/workflows/release.yml` comprueba que el tag está en `main`

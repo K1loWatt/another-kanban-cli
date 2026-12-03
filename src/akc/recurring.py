@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import json
-import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
+from . import storage
+
 
 RECURRING_FILENAME = "recurring.json"
 DEFAULT_INTERVAL_DAYS = 7
@@ -64,23 +63,11 @@ def _path(tasks_dir: Path) -> Path:
 
 
 def load_recurring_tasks(tasks_dir: Path) -> list[RecurringTask]:
-    path = _path(tasks_dir)
-    if not path.exists():
-        return []
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return [RecurringTask.from_dict(item) for item in raw]
-    except Exception:
-        logger.exception("Failed to parse recurring tasks file: %s", path)
-        return []
+    return [RecurringTask.from_dict(item) for item in storage.load_json_list(_path(tasks_dir))]
 
 
 def save_recurring_tasks(tasks_dir: Path, tasks: list[RecurringTask]) -> None:
-    path = _path(tasks_dir)
-    path.write_text(
-        json.dumps([t.to_dict() for t in tasks], indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    storage.save_json_list(_path(tasks_dir), [t.to_dict() for t in tasks])
 
 
 def add_recurring_task(

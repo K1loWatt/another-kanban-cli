@@ -8,11 +8,7 @@ from pathlib import Path
 AKC_HOME = Path(os.environ.get("AKC_HOME") or (Path.home() / ".akc")).expanduser()
 CONFIG_PATH = AKC_HOME / "config.json"
 DEFAULT_TASKS_DIR = AKC_HOME / "tasks"
-# Config de la app TUI original: si apunta a una carpeta, se reutiliza para que
-# la CLI y la TUI compartan el mismo tablero.
-TUI_CONFIG_PATH = Path.home() / ".config" / "kanban-tui" / "config.json"
-# Carpeta por defecto del binario de la TUI instalado con su install.sh.
-TUI_DEFAULT_TASKS_DIR = Path.home() / ".local" / "bin" / "KanbanTasks"
+LOG_PATH = AKC_HOME / "akc.log"
 
 
 def _read_json(path: Path) -> dict:
@@ -27,23 +23,13 @@ def _read_json(path: Path) -> dict:
 def get_tasks_dir(override: str | Path | None = None) -> Path:
     """Resuelve la carpeta de tareas.
 
-    Prioridad: --tasks-dir > AKC_TASKS_DIR > KANBAN_TUI_TASKS_DIR >
-    ~/.akc/config.json > ~/.config/kanban-tui/config.json >
-    ~/.local/bin/KanbanTasks (si la TUI ya la creó) > ~/.akc/tasks.
+    Prioridad: --tasks-dir > AKC_TASKS_DIR > tasks_dir de ~/.akc/config.json >
+    ~/.akc/tasks. Nunca se usa la carpeta de la TUI salvo que se configure.
     """
     if override:
         return Path(override).expanduser()
-    for var in ("AKC_TASKS_DIR", "KANBAN_TUI_TASKS_DIR"):
-        value = os.environ.get(var)
-        if value:
-            return Path(value).expanduser()
-    for cfg in (CONFIG_PATH, TUI_CONFIG_PATH):
-        configured = _read_json(cfg).get("tasks_dir")
-        if configured:
-            return Path(configured).expanduser()
-    if TUI_DEFAULT_TASKS_DIR.is_dir():
-        return TUI_DEFAULT_TASKS_DIR
-    return DEFAULT_TASKS_DIR
+    value = os.environ.get("AKC_TASKS_DIR") or _read_json(CONFIG_PATH).get("tasks_dir")
+    return Path(value).expanduser() if value else DEFAULT_TASKS_DIR
 
 
 def save_tasks_dir(path: Path | None) -> None:

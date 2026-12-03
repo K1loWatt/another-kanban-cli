@@ -28,4 +28,4 @@ if [[ ! -d "$DEMO" ]]; then
   echo "Demo board created in $DEMO"
 fi
 
-AKC_TASKS_DIR="$DEMO" exec "$ROOT/.venv/bin/akc" "$@"
+AKC_HOME="${AKC_HOME:-/tmp/akc-dev-home}" AKC_TASKS_DIR="$DEMO" exec "$ROOT/.venv/bin/akc" "$@"

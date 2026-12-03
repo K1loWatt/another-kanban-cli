@@ -35,10 +35,6 @@ PRIORITY_MIN = 0
 PRIORITY_MAX = 5
 PRIORITY_DEFAULT = 3
 
-APPROACHING_DAYS = 3
-STALE_INTANGIBLE_DAYS = 30
-STUCK_DOING_DAYS = 5
-
 ACCEPTANCE_CRITERIA_MARKER = "## Criterio de aceptación"
 COMMENTS_MARKER = "## Comentarios"
 
@@ -293,24 +289,3 @@ class Task:
 
     def filename(self) -> str:
         return f"{_slugify(self.title)}-{self.id}.md"
-
-    @property
-    def is_overdue(self) -> bool:
-        return bool(self.due_date and self.due_date < date.today() and self.status != Status.DONE)
-
-    def is_approaching(self, threshold_days: int = APPROACHING_DAYS) -> bool:
-        if not self.due_date or self.status == Status.DONE:
-            return False
-        days_left = (self.due_date - date.today()).days
-        return 0 <= days_left <= threshold_days
-
-    def is_stale_intangible(self, threshold_days: int = STALE_INTANGIBLE_DAYS) -> bool:
-        if self.service_class != ServiceClass.INTANGIBLE or self.status == Status.DONE:
-            return False
-        reference = self.updated_at.date() if isinstance(self.updated_at, datetime) else self.updated_at
-        return (date.today() - reference).days > threshold_days
-
-    def is_stuck_doing(self, threshold_days: int = STUCK_DOING_DAYS) -> bool:
-        if self.status != Status.DOING or not self.started_at:
-            return False
-        return (date.today() - self.started_at).days >= threshold_days

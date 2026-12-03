@@ -66,11 +66,11 @@ TASKS = [
 
 
 # Ids numéricos (los de la CLI) equivalentes a los ids de arriba.
-NUMERIC_ID = {row[0]: str(i) for i, row in enumerate(TASKS, 1)}
+NUMERIC_ID = {row[0]: f"a{i}" for i, row in enumerate(TASKS, 1)}
 
 
 def write_board(
-    tasks_dir: Path, *, global_wip: int = 3, expedite_wip: int = 1, numeric: bool = True
+    tasks_dir: Path, *, numeric: bool = True
 ) -> Path:
     """`numeric=False` deja los ids antiguos (hex), como los de la TUI."""
     ids = NUMERIC_ID if numeric else {k: k for k in NUMERIC_ID}
@@ -89,10 +89,6 @@ def write_board(
         for oid, name, prio, status, ago in OBJECTIVES
     ]
     (tasks_dir / "objectives.json").write_text(json.dumps(objectives, indent=2), encoding="utf-8")
-    (tasks_dir / "settings.json").write_text(
-        json.dumps({"global_wip_limit": global_wip, "expedite_doing_limit": expedite_wip}),
-        encoding="utf-8",
-    )
     for tid, title, status, klass, obj, prio, due, completed, archived, blocked, created in TASKS:
         created_at = datetime.combine(d(created), datetime.min.time()).replace(hour=9)
         meta = {

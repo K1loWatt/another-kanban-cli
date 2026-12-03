@@ -2,48 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from .models import ServiceClass, Status, Task
-
-GLOBAL_WIP_LIMIT = 1
-
-
-def global_doing_count(
-    tasks: list[Task],
-    excluding_id: str | None = None,
-    visible_names: "set[str] | list[str] | None" = None,
-) -> int:
-    """Tareas en progreso fuera de Urgencias (el WIP global del tablero).
-
-    `visible_names`, cuando se pasa, restringe el conteo a objetivos que
-    siguen como carril en el tablero (activos + apagados). Sin él se
-    contarían también tareas "en progreso" que quedaron huérfanas bajo un
-    objetivo ya cerrado/archivado — invisibles en el tablero pero que
-    seguirían bloqueando el WIP para siempre.
-    """
-    names = set(visible_names) if visible_names is not None else None
-    return sum(
-        1
-        for t in tasks
-        if t.service_class != ServiceClass.EXPEDITE
-        and t.status == Status.DOING
-        and t.id != excluding_id
-        and (names is None or t.objective in names)
-    )
-
-
-def intangible_debt(tasks: list[Task]) -> int:
-    """Cuántas tareas Intangibles "se deben" en total, a ojo de 1 por cada
-    tarea Estándar/Fecha fija/Expedito ya terminada, descontando las
-    Intangibles que ya se hicieron.
-
-    Puramente informativo: no bloquea nada, solo indica una deuda
-    acumulada a partir de todo lo que ya está en Hecho.
-    """
-    done = [t for t in tasks if t.status == Status.DONE]
-    non_intangible_done = sum(1 for t in done if t.service_class != ServiceClass.INTANGIBLE)
-    intangible_done = sum(1 for t in done if t.service_class == ServiceClass.INTANGIBLE)
-    return max(0, non_intangible_done - intangible_done)
-
+from .models import Status, Task
 
 ROT_BASE_DAYS = 4
 ROT_DAYS_PER_PRIORITY = 2
@@ -113,24 +72,6 @@ def rot_level(rot: float) -> int:
 
 # A partir de aquí la podredumbre se considera "muy podrido".
 ROT_VERY_ROTTEN = 2.0
-
-
-def rot_meter(rot: float) -> str:
-    """Medidor sin colores (se lee en blanco y negro), en dos fases:
-
-    - 0 → 1 (fresco → podrido): los bloques llenos `█` se van vaciando `░`.
-    - 1 → 2 (podrido → muy podrido): los huecos se van llenando de `╳`;
-      a partir de 2 la barra entera es `╳`."""
-    level = rot_level(rot)
-    if level < ROT_STEPS:
-        filled = ROT_STEPS - level
-        return f"▕{'█' * filled}{'░' * (ROT_STEPS - filled)}▏"
-    if rot >= ROT_VERY_ROTTEN:
-        crossed = ROT_STEPS
-    else:
-        # Entre 1 y 2: de 1 a ROT_STEPS-1 cruces, nunca la barra entera.
-        crossed = 1 + (level - ROT_STEPS) * (ROT_STEPS - 1) // ROT_STEPS
-    return f"▕{'╳' * crossed}{'░' * (ROT_STEPS - crossed)}▏"
 
 
 def rot_label(rot: float) -> str:
