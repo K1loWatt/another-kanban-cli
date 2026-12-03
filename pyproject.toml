@@ -1,0 +1,27 @@
+[project]
+name = "kanban-cli"
+version = "3.1.0"
+description = "Kanban por objetivos en la línea de órdenes."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+# PyYAML solo para los tests (comprueban la compatibilidad con la TUI).
+dev = ["pytest>=8", "pyyaml>=6.0"]
+
+[project.scripts]
+kb = "kanban_cli.cli:run"
+kanban-cli = "kanban_cli.cli:run"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Run the development version of kb against a throwaway demo board.
+#   ./dev                 board
+#   ./dev refine          any kb command
+#   ./dev --reset batch   recreate the demo board first
+#   ./dev test            run the test suite
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+DEMO="${KB_DEV_DIR:-/tmp/kb-demo}"
+
+if [[ ! -x "$ROOT/.venv/bin/kb" ]]; then
+  python3 -m venv "$ROOT/.venv"
+  "$ROOT/.venv/bin/pip" install -q -e "$ROOT[dev]"
+fi
+
+if [[ "${1:-}" == "test" ]]; then
+  shift
+  exec "$ROOT/.venv/bin/pytest" -q "$ROOT/tests" "$@"
+fi
+
+if [[ "${1:-}" == "--reset" ]]; then
+  shift
+  rm -rf "$DEMO"
+fi
+
+if [[ ! -d "$DEMO" ]]; then
+  "$ROOT/.venv/bin/python" -c "import sys; sys.path.insert(0, '$ROOT/tests'); from fixture_board import write_board; from pathlib import Path; write_board(Path('$DEMO'))"
+  echo "Demo board created in $DEMO"
+fi
+
+KANBAN_TASKS_DIR="$DEMO" exec "$ROOT/.venv/bin/kb" "$@"
