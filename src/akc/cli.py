@@ -1,4 +1,4 @@
-"""kb: kanban por objetivos en la línea de órdenes. Texto plano, sin dependencias.
+"""akc: kanban por objetivos en la línea de órdenes. Texto plano, sin dependencias.
 
 Las tareas se editan con vim (el propio archivo .md). Los listados de refine,
 batch y work usan el orden de los paneles de la TUI (`Board.sort_for_panels`).
@@ -44,7 +44,7 @@ def _open_editor(path: Path, line: int | None = None) -> bool:
     try:
         return subprocess.call(cmd) == 0
     except FileNotFoundError:
-        raise Error(f"no se encuentra el editor {cmd[0]} (cámbialo con KANBAN_EDITOR)")
+        raise Error(f"no se encuentra el editor {cmd[0]} (cámbialo con AKC_EDITOR)")
 
 
 def _with_error(text: str, message: str) -> str:
@@ -56,7 +56,7 @@ def _with_error(text: str, message: str) -> str:
 def edit_text(text: str, validate, line: int | None = None):
     """Abre `text` en vim hasta que `validate` lo acepte; si no es válido se
     reabre con el error en la primera línea. Salir con `:cq` cancela."""
-    with tempfile.TemporaryDirectory(prefix="kb-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="akc-") as tmp:
         path = Path(tmp) / "tarea.md"
         path.write_text(text, encoding="utf-8")
         while True:
@@ -354,7 +354,7 @@ def check(board: Board, task: Task, original: Task | None) -> Task:
 def cmd_new(board: Board, a) -> None:
     names = [o.name for o in board.visible_objectives()]
     if not names:
-        raise Error("no hay objetivos: crea uno con «kb objective add»")
+        raise Error("no hay objetivos: crea uno con «akc objective add»")
     active = board.active_objectives()
     task = Task(id=board.next_task_id(), title="")
     apply_flags(board, task, a)
@@ -541,7 +541,7 @@ def due_of(r: recurring.RecurringTask) -> date:
 def find_repetitive(board: Board, ref: str) -> recurring.RecurringTask:
     item = next((r for r in load_repetitive(board) if r.id == ref), None)
     if item is None:
-        raise Error(f"no hay ninguna repetitiva con id {ref} (míralos con «kb repetitive»)")
+        raise Error(f"no hay ninguna repetitiva con id {ref} (míralos con «akc repetitive»)")
     return item
 
 
@@ -592,7 +592,7 @@ def cmd_settings_set(board: Board, a) -> None:
         return
     data = board.settings.to_dict()
     if a.key not in data:
-        raise Error(f"ajuste desconocido: {a.key} (mira «kb settings»)")
+        raise Error(f"ajuste desconocido: {a.key} (mira «akc settings»)")
     try:
         data[a.key] = int(a.value)
     except ValueError:
@@ -607,7 +607,7 @@ def cmd_settings_set(board: Board, a) -> None:
 ID_HELP = "task id: the number on the left of every listing (e.g. 12)"
 FMT = argparse.RawDescriptionHelpFormatter
 
-MAIN_USAGE = "kb [--tasks-dir <dir>] <command> [<args>]"
+MAIN_USAGE = "akc [--tasks-dir <dir>] <command> [<args>]"
 
 MAIN_HELP = """\
 Objective-based kanban. Every task is a markdown file; tasks are created and
@@ -647,40 +647,40 @@ Task commands:
                               cumulative flow diagram
 
 Other commands:
-  objective [<subcommand>]    manage objectives        (kb objective -h);
+  objective [<subcommand>]    manage objectives        (akc objective -h);
                               alias: obj
-  repetitive [<subcommand>]   manage repetitive tasks  (kb repetitive -h)
+  repetitive [<subcommand>]   manage repetitive tasks  (akc repetitive -h)
   settings [set <key> <value>]
-                              show or change settings  (kb settings -h)
+                              show or change settings  (akc settings -h)
   help [<command>]            show this help, or a command's help
 
 options:
   -h, --help                  show this help
   -V, --version               show the version
-  --tasks-dir <dir>           tasks folder to use (default: see kb settings)
+  --tasks-dir <dir>           tasks folder to use (default: see akc settings)
 """
 
 MAIN_EXAMPLES = """\
 examples:
-  kb refine                   show backlog in order
-  kb refine 12 15             move tasks 12 and 15 to refined
-  kb batch                    show refined tasks in order
-  kb batch 15                 start task 15 (moves to doing if WIP allows)
-  kb work                     show what's in progress
-  kb done 15                  finish task 15
-  kb new                      create a task
-  kb edit 12 -p 1             set task 12's priority to 1
+  akc refine                  show backlog in order
+  akc refine 12 15            move tasks 12 and 15 to refined
+  akc batch                   show refined tasks in order
+  akc batch 15                start task 15 (moves to doing if WIP allows)
+  akc work                    show what's in progress
+  akc done 15                 finish task 15
+  akc new                     create a task
+  akc edit 12 -p 1            set task 12's priority to 1
 
-Run "kb <command> -h" (or "kb help <command>") for details on a command.
+Run "akc <command> -h" (or "akc help <command>") for details on a command.
 """
 
 OBJECTIVE_HELP = """\
 Objectives group tasks: every task belongs to exactly one objective (a lane of
 the board). They are referred to by <name> (case-insensitive). At most
-max_active_objectives can be active at once (see kb settings).
-"kb obj" is a short alias of "kb objective".
+max_active_objectives can be active at once (see akc settings).
+"akc obj" is a short alias of "akc objective".
 
-To list one objective's tasks: kb ls -o <name> (or kb refine/batch/work -o <name>).
+To list one objective's tasks: akc ls -o <name> (or akc refine/batch/work -o <name>).
 
 Subcommands:
   (none), ls [-a]             list objectives: name  priority  state  rot
@@ -701,11 +701,11 @@ Subcommands:
 
 OBJECTIVE_EXAMPLES = """\
 examples:
-  kb objective
-  kb objective add Web "Rebuild the website" -p 1 -r "more clients"
-  kb objective pause Web
-  kb objective priority Web 0
-  kb objective close Web
+  akc objective
+  akc objective add Web "Rebuild the website" -p 1 -r "more clients"
+  akc objective pause Web
+  akc objective priority Web 0
+  akc objective close Web
 """
 
 REPETITIVE_HELP = """\
@@ -725,16 +725,16 @@ Subcommands:
 
 REPETITIVE_EXAMPLES = """\
 examples:
-  kb repetitive
-  kb repetitive add "Clean bathroom" 14
-  kb repetitive done 3
-  kb repetitive done 3 4 --date 01/12/2026
-  kb repetitive rm 3
+  akc repetitive
+  akc repetitive add "Clean bathroom" 14
+  akc repetitive done 3
+  akc repetitive done 3 4 --date 01/12/2026
+  akc repetitive rm 3
 """
 
 SETTINGS_KEYS = """\
 Keys:
-  tasks_dir                   tasks folder (saved in ~/.config/kanban-cli)
+  tasks_dir                   tasks folder (saved in ~/.akc/config.json)
   global_wip_limit            non-expedite tasks in doing at once
   expedite_doing_limit        expedite tasks in doing at once
   stuck_doing_days            days in doing before a task counts as stuck
@@ -749,12 +749,12 @@ Keys:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="kb", usage=MAIN_USAGE, description=MAIN_HELP,
+    p = argparse.ArgumentParser(prog="akc", usage=MAIN_USAGE, description=MAIN_HELP,
                                 epilog=MAIN_EXAMPLES, formatter_class=FMT, add_help=False)
     p.add_argument("-h", "--help", action="help", help=argparse.SUPPRESS)
     p.add_argument("-V", "--version", action="version", version=__version__, help=argparse.SUPPRESS)
     p.add_argument("--tasks-dir", metavar="<dir>", help=argparse.SUPPRESS)
-    sub = p.add_subparsers(dest="cmd", metavar="<command>", help=argparse.SUPPRESS, prog="kb")
+    sub = p.add_subparsers(dest="cmd", metavar="<command>", help=argparse.SUPPRESS, prog="akc")
 
     def add(parent, name, func, description, epilog="", usage=None, aliases=()):
         s = parent.add_parser(name, description=description, epilog=epilog,
@@ -778,20 +778,20 @@ def build_parser() -> argparse.ArgumentParser:
     s = add(sub, "refine", cmd_refine,
             "Without <id>s: list backlog tasks ready to refine (not blocked, from active\n"
             "objectives), in priority order. With <id>s: move them to refined.",
-            "examples:\n  kb refine\n  kb refine -o Web\n  kb refine --page 2\n  kb refine 12 15")
+            "examples:\n  akc refine\n  akc refine -o Web\n  akc refine --page 2\n  akc refine 12 15")
     ids(s, False)
     listing_flags(s)
     s = add(sub, "batch", cmd_batch,
             "Without <id>s: list refined tasks in priority order. With <id>s: move them\n"
             "to doing, in that order, while the WIP limit allows; the ones that don't\n"
             "fit stay in refined and the reason is shown.",
-            "examples:\n  kb batch\n  kb batch -o Web --page 2\n  kb batch 15 16")
+            "examples:\n  akc batch\n  akc batch -o Web --page 2\n  akc batch 15 16")
     ids(s, False)
     listing_flags(s)
     s = add(sub, "work", cmd_work,
             "Without <id>s: list doing tasks in priority order. With <id>s: mark them\n"
             "as done.",
-            "examples:\n  kb work\n  kb work -o Web\n  kb work 15")
+            "examples:\n  akc work\n  akc work -o Web\n  akc work 15")
     ids(s, False)
     listing_flags(s)
 
@@ -799,7 +799,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = add(sub, "ls", cmd_ls,
             "List the tasks of every objective (done ones only with -a), grouped by\n"
             "objective. Columns: ID  TAREA  ESTADO  OBJETIVO  PODREDUMBRE.",
-            "examples:\n  kb ls\n  kb ls -o Web\n  kb ls -s doing\n  kb ls -a --page 2")
+            "examples:\n  akc ls\n  akc ls -o Web\n  akc ls -s doing\n  akc ls -a --page 2")
     s.add_argument("-o", "--objective", metavar="<objective>", help="only this objective's tasks")
     s.add_argument("-s", "--status", metavar="<status>", help=f"only this status: {', '.join(STATUSES)}")
     s.add_argument("-a", "--all", action="store_true", help="include done tasks")
@@ -831,12 +831,12 @@ def build_parser() -> argparse.ArgumentParser:
             "fields take their default). With -c/--criteria vim is not opened.\n\n"
             "Types: standard; fixed_date (needs a due date); expedite (urgent, with its\n"
             "own WIP limit); intangible (important but not urgent).\n\n"
-            "Alias: kb add.",
+            "Alias: akc add.",
             epilog="examples:\n"
-            "  kb new\n"
-            '  kb new --title "Check logs" -o Web --type expedite -p 0\n'
-            '  kb new -y --title "Pay bill" --type fixed_date --due 24/12/2026 -c "Bill paid"',
-            usage="kb new [<field flags>] [-y]")
+            "  akc new\n"
+            '  akc new --title "Check logs" -o Web --type expedite -p 0\n'
+            '  akc new -y --title "Pay bill" --type fixed_date --due 24/12/2026 -c "Bill paid"',
+            usage="akc new [<field flags>] [-y]")
     field_flags(s, editing=False)
     s.add_argument("-y", "--yes", action="store_true",
                    help="don't ask anything: missing fields take their default")
@@ -848,39 +848,39 @@ def build_parser() -> argparse.ArgumentParser:
             ":cq cancels.\n\n"
             "With field flags: change only those fields, without vim, same rules.",
             "examples:\n"
-            "  kb edit 12\n"
-            "  kb edit 12 -p 1 --due 24/12/2026\n"
-            '  kb edit 12 --title "New title" --labels bug,prod\n'
-            '  kb edit 12 --due "" --blocked-by ""',
-            usage="kb edit <id> [<field flags>]")
+            "  akc edit 12\n"
+            "  akc edit 12 -p 1 --due 24/12/2026\n"
+            '  akc edit 12 --title "New title" --labels bug,prod\n'
+            '  akc edit 12 --due "" --blocked-by ""',
+            usage="akc edit <id> [<field flags>]")
     s.add_argument("id", metavar="<id>", help=ID_HELP)
     field_flags(s, editing=True)
 
-    s = add(sub, "show", cmd_show, "Print the task's markdown file.", "example:\n  kb show 12")
+    s = add(sub, "show", cmd_show, "Print the task's markdown file.", "example:\n  akc show 12")
     s.add_argument("id", metavar="<id>", help=ID_HELP)
 
     s = add(sub, "mv", cmd_mv,
             f"Change a task's status to one of: {', '.join(STATUSES)}.\n"
             "Moving to doing checks the WIP limit and whether it's blocked.",
-            "examples:\n  kb mv 12 refined\n  kb mv 12 backlog")
+            "examples:\n  akc mv 12 refined\n  akc mv 12 backlog")
     s.add_argument("id", metavar="<id>", help=ID_HELP)
     s.add_argument("status", metavar="<status>", help=", ".join(STATUSES))
 
     s = add(sub, "done", cmd_done, "Mark one or more tasks as done, whatever their status.",
-            "examples:\n  kb done 15\n  kb done 15 16")
+            "examples:\n  akc done 15\n  akc done 15 16")
     ids(s, True)
     s = add(sub, "archive", cmd_archive,
             "Archive tasks: they disappear from every listing; the file is never deleted.",
-            "example:\n  kb archive 12")
+            "example:\n  akc archive 12")
     ids(s, True)
-    s = add(sub, "unarchive", cmd_unarchive, "Bring archived tasks back.", "example:\n  kb unarchive 12")
+    s = add(sub, "unarchive", cmd_unarchive, "Bring archived tasks back.", "example:\n  akc unarchive 12")
     ids(s, True)
 
     s = add(sub, "metrics", cmd_metrics,
             "Cumulative flow diagram: for each day, how many tasks were in each status\n"
             "(bottom to top: done █, doing ▚, refined ╱, backlog ·). A band that keeps\n"
             "growing is where work piles up. Default: every active objective.",
-            "examples:\n  kb metrics\n  kb metrics -d 30 -W 120 -H 20\n  kb metrics -o Web")
+            "examples:\n  akc metrics\n  akc metrics -d 30 -W 120 -H 20\n  akc metrics -o Web")
     s.add_argument("-d", "--days", type=int, metavar="<days>", help="days to show")
     s.add_argument("-W", "--width", type=int, default=80, metavar="<width>", help="width (default 80)")
     s.add_argument("-H", "--height", type=int, default=15, metavar="<height>", help="height (default 15)")
@@ -888,14 +888,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     # objectives
     op = add(sub, "objective", cmd_objective_ls, OBJECTIVE_HELP, OBJECTIVE_EXAMPLES,
-             usage="kb objective [<subcommand>] [<args>]", aliases=["obj"])
+             usage="akc objective [<subcommand>] [<args>]", aliases=["obj"])
     op.add_argument("-a", "--all", action="store_true", help=argparse.SUPPRESS)
-    osub = op.add_subparsers(metavar="<subcommand>", help=argparse.SUPPRESS, prog="kb objective")
+    osub = op.add_subparsers(metavar="<subcommand>", help=argparse.SUPPRESS, prog="akc objective")
     s = add(osub, "ls", cmd_objective_ls, "List objectives: name  priority  state.",
-            "examples:\n  kb objective ls\n  kb objective ls -a")
+            "examples:\n  akc objective ls\n  akc objective ls -a")
     s.add_argument("-a", "--all", action="store_true", help="include closed objectives")
     s = add(osub, "add", cmd_objective_add, "Create an objective.",
-            'example:\n  kb objective add Web "Rebuild the website" -p 1 -r "more clients"')
+            'example:\n  akc objective add Web "Rebuild the website" -p 1 -r "more clients"')
     s.add_argument("name", metavar="<name>", help="objective name")
     s.add_argument("description", metavar="<description>", help="description (required; quote it)")
     s.add_argument("-p", "--priority", type=priority_arg, default=3, metavar="<0-5>",
@@ -909,30 +909,30 @@ def build_parser() -> argparse.ArgumentParser:
         ("reopen", "Reopen a closed objective."),
         ("delete", "Hide an objective everywhere (nothing is deleted from disk)."),
     ):
-        s = add(osub, action, cmd_objective_state, text, f"example:\n  kb objective {action} Web")
+        s = add(osub, action, cmd_objective_state, text, f"example:\n  akc objective {action} Web")
         s.add_argument("name", metavar="<name>", help="objective name")
         s.set_defaults(action=action)
     s = add(osub, "priority", cmd_objective_priority, "Change an objective's priority.",
-            "example:\n  kb objective priority Web 0")
+            "example:\n  akc objective priority Web 0")
     s.add_argument("name", metavar="<name>", help="objective name")
     s.add_argument("priority", type=priority_arg, metavar="<0-5>", help="0 = highest … 5 = lowest")
 
     # repetitive
     rp = add(sub, "repetitive", cmd_repetitive_ls, REPETITIVE_HELP, REPETITIVE_EXAMPLES,
-             usage="kb repetitive [<subcommand>] [<args>]")
-    rsub = rp.add_subparsers(metavar="<subcommand>", help=argparse.SUPPRESS, prog="kb repetitive")
+             usage="akc repetitive [<subcommand>] [<args>]")
+    rsub = rp.add_subparsers(metavar="<subcommand>", help=argparse.SUPPRESS, prog="akc repetitive")
     add(rsub, "ls", cmd_repetitive_ls, "List repetitive tasks, most urgent first.",
-        "example:\n  kb repetitive ls")
+        "example:\n  akc repetitive ls")
     s = add(rsub, "add", cmd_repetitive_add, "Add a repetitive task.",
-            'example:\n  kb repetitive add "Clean bathroom" 14')
+            'example:\n  akc repetitive add "Clean bathroom" 14')
     s.add_argument("name", metavar="<name>", help="name (quote it if it has spaces)")
     s.add_argument("days", type=int, metavar="<days>", help="it must be done every <days> days")
     s = add(rsub, "done", cmd_repetitive_done, "Mark repetitive tasks as done today (or on --date).",
-            "examples:\n  kb repetitive done 3\n  kb repetitive done 3 4 --date 01/12/2026")
-    ids(s, True, "repetitive task id (the number on the left of kb repetitive)")
+            "examples:\n  akc repetitive done 3\n  akc repetitive done 3 4 --date 01/12/2026")
+    ids(s, True, "repetitive task id (the number on the left of akc repetitive)")
     s.add_argument("--date", metavar="<dd/mm/yyyy>", help="when it was done (default: today)")
-    s = add(rsub, "rm", cmd_repetitive_rm, "Remove repetitive tasks.", "example:\n  kb repetitive rm 3")
-    ids(s, True, "repetitive task id (the number on the left of kb repetitive)")
+    s = add(rsub, "rm", cmd_repetitive_rm, "Remove repetitive tasks.", "example:\n  akc repetitive rm 3")
+    ids(s, True, "repetitive task id (the number on the left of akc repetitive)")
 
     # settings
     sp = add(sub, "settings", cmd_settings_ls,
@@ -940,18 +940,18 @@ def build_parser() -> argparse.ArgumentParser:
              "Subcommands:\n"
              "  (none), ls                  show the settings\n"
              "  set <key> <value>           change a setting\n\n" + SETTINGS_KEYS,
-             "examples:\n  kb settings\n  kb settings set global_wip_limit 2\n"
-             "  kb settings set tasks_dir ~/MEGA/KanbanTasks",
-             usage="kb settings [<subcommand>] [<args>]")
-    ssub = sp.add_subparsers(metavar="<subcommand>", help=argparse.SUPPRESS, prog="kb settings")
+             "examples:\n  akc settings\n  akc settings set global_wip_limit 2\n"
+             "  akc settings set tasks_dir ~/MEGA/KanbanTasks",
+             usage="akc settings [<subcommand>] [<args>]")
+    ssub = sp.add_subparsers(metavar="<subcommand>", help=argparse.SUPPRESS, prog="akc settings")
     add(ssub, "ls", cmd_settings_ls, "Show the settings.")
     s = add(ssub, "set", cmd_settings_set, "Change a setting.\n\n" + SETTINGS_KEYS,
-            "examples:\n  kb settings set global_wip_limit 2\n  kb settings set tasks_dir ~/MEGA/KanbanTasks")
+            "examples:\n  akc settings set global_wip_limit 2\n  akc settings set tasks_dir ~/MEGA/KanbanTasks")
     s.add_argument("key", metavar="<key>", help="setting name (see the list above)")
     s.add_argument("value", metavar="<value>", help="new value")
 
     s = add(sub, "help", None, "Show the general help, or a command's help.",
-            "examples:\n  kb help\n  kb help objective\n  kb help repetitive")
+            "examples:\n  akc help\n  akc help objective\n  akc help repetitive")
     s.add_argument("topic", nargs="?", metavar="<command>", help="command to explain")
     return p
 

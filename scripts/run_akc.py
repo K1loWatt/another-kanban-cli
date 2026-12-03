@@ -1,4 +1,4 @@
 """Punto de entrada para PyInstaller (build.sh)."""
-from kanban_cli.cli import run
+from akc.cli import run
 
 run()

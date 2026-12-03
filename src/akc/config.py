@@ -4,18 +4,15 @@ import json
 import os
 from pathlib import Path
 
-CONFIG_PATH = Path.home() / ".config" / "kanban-cli" / "config.json"
+# Todo lo de akc vive en ~/.akc (o en $AKC_HOME): bin/akc, config.json y tasks/.
+AKC_HOME = Path(os.environ.get("AKC_HOME") or (Path.home() / ".akc")).expanduser()
+CONFIG_PATH = AKC_HOME / "config.json"
+DEFAULT_TASKS_DIR = AKC_HOME / "tasks"
 # Config de la app TUI original: si apunta a una carpeta, se reutiliza para que
 # la CLI y la TUI compartan el mismo tablero.
 TUI_CONFIG_PATH = Path.home() / ".config" / "kanban-tui" / "config.json"
 # Carpeta por defecto del binario de la TUI instalado con su install.sh.
 TUI_DEFAULT_TASKS_DIR = Path.home() / ".local" / "bin" / "KanbanTasks"
-
-DEFAULT_TASKS_DIR = (
-    Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
-    / "kanban-cli"
-    / "KanbanTasks"
-)
 
 
 def _read_json(path: Path) -> dict:
@@ -30,14 +27,13 @@ def _read_json(path: Path) -> dict:
 def get_tasks_dir(override: str | Path | None = None) -> Path:
     """Resuelve la carpeta de tareas.
 
-    Prioridad: --tasks-dir > KANBAN_TASKS_DIR > KANBAN_TUI_TASKS_DIR >
-    ~/.config/kanban-cli/config.json > ~/.config/kanban-tui/config.json >
-    ~/.local/bin/KanbanTasks (si la TUI ya la creó) >
-    ~/.local/share/kanban-cli/KanbanTasks.
+    Prioridad: --tasks-dir > AKC_TASKS_DIR > KANBAN_TUI_TASKS_DIR >
+    ~/.akc/config.json > ~/.config/kanban-tui/config.json >
+    ~/.local/bin/KanbanTasks (si la TUI ya la creó) > ~/.akc/tasks.
     """
     if override:
         return Path(override).expanduser()
-    for var in ("KANBAN_TASKS_DIR", "KANBAN_TUI_TASKS_DIR"):
+    for var in ("AKC_TASKS_DIR", "KANBAN_TUI_TASKS_DIR"):
         value = os.environ.get(var)
         if value:
             return Path(value).expanduser()
@@ -62,5 +58,5 @@ def save_tasks_dir(path: Path | None) -> None:
 
 
 def get_editor() -> str:
-    """Editor para crear/editar: vim, salvo que KANBAN_EDITOR diga otra cosa."""
-    return os.environ.get("KANBAN_EDITOR") or "vim"
+    """Editor para crear/editar: vim, salvo que AKC_EDITOR diga otra cosa."""
+    return os.environ.get("AKC_EDITOR") or "vim"

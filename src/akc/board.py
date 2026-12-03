@@ -383,7 +383,7 @@ class Board:
         # Los ids numéricos solo valen exactos (que «4» nunca sea la 41).
         matches = [t for t in pool if t.id.lower().startswith(ref)] if ref and not ref.isdigit() else []
         if not matches:
-            hint = "" if include_archived else " (si está archivada: kb unarchive ID)"
+            hint = "" if include_archived else " (si está archivada: akc unarchive ID)"
             raise TaskNotFound(f"No hay ninguna tarea con id «{ref}»{hint}.")
         if len(matches) > 1:
             ids = ", ".join(t.id for t in matches[:6])

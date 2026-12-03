@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Run the development version of kb against a throwaway demo board.
+# Run the development version of akc against a throwaway demo board.
 #   ./dev                 board
-#   ./dev refine          any kb command
+#   ./dev refine          any akc command
 #   ./dev --reset batch   recreate the demo board first
 #   ./dev test            run the test suite
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-DEMO="${KB_DEV_DIR:-/tmp/kb-demo}"
+DEMO="${AKC_DEV_DIR:-/tmp/akc-demo}"
 
-if [[ ! -x "$ROOT/.venv/bin/kb" ]]; then
+if [[ ! -x "$ROOT/.venv/bin/akc" ]]; then
   python3 -m venv "$ROOT/.venv"
   "$ROOT/.venv/bin/pip" install -q -e "$ROOT[dev]"
 fi
@@ -28,4 +28,4 @@ if [[ ! -d "$DEMO" ]]; then
   echo "Demo board created in $DEMO"
 fi
 
-KANBAN_TASKS_DIR="$DEMO" exec "$ROOT/.venv/bin/kb" "$@"
+AKC_TASKS_DIR="$DEMO" exec "$ROOT/.venv/bin/akc" "$@"

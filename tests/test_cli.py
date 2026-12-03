@@ -14,9 +14,9 @@ import pytest
 
 from fixture_board import NUMERIC_ID, write_board
 
-from kanban_cli import cli, frontmatter
-from kanban_cli.board import Board
-from kanban_cli.models import ServiceClass, Status
+from akc import cli, frontmatter
+from akc.board import Board
+from akc.models import ServiceClass, Status
 
 # Orden que da el código ORIGINAL de la TUI (KanbanApp._panel_tasks /
 # _sort_for_panels) sobre fixture_board — comprobado ejecutando la TUI con los
@@ -36,7 +36,7 @@ def d(tmp_path) -> Path:
     return write_board(tmp_path / "tasks")
 
 
-def kb(d: Path, *args: str) -> int:
+def akc(d: Path, *args: str) -> int:
     return cli.main(["--tasks-dir", str(d), *args])
 
 
@@ -59,13 +59,13 @@ def test_panel_order_matches_tui(d):
 
 def test_listings_use_panel_order(d, capsys):
     for cmd, expected in (("refine", REFINE), ("batch", BATCH), ("work", WORK)):
-        kb(d, cmd)
+        akc(d, cmd)
         assert first_column(capsys.readouterr().out) == expected
 
 
 def test_listing_table_has_fixed_columns(d, capsys, monkeypatch):
     monkeypatch.setenv("COLUMNS", "120")
-    kb(d, "refine")
+    akc(d, "refine")
     lines = capsys.readouterr().out.splitlines()
     header = lines[0]
     assert header.split() == ["ID", "TAREA", "OBJETIVO", "PODREDUMBRE"]
@@ -77,31 +77,31 @@ def test_listing_table_has_fixed_columns(d, capsys, monkeypatch):
 
 
 def test_pagination(d, capsys):
-    kb(d, "refine", "--per-page", "5")
+    akc(d, "refine", "--per-page", "5")
     out = capsys.readouterr().out.splitlines()
     assert first_column("\n".join(out)) == REFINE[:5]
     assert out[-1] == f"página 1/3 · {len(REFINE)} tareas · siguiente: --page 2"
-    kb(d, "refine", "--per-page", "5", "--page", "3")
+    akc(d, "refine", "--per-page", "5", "--page", "3")
     out = capsys.readouterr().out
     assert first_column(out) == REFINE[10:]
     assert out.strip().splitlines()[-1] == f"página 3/3 · {len(REFINE)} tareas"
-    assert kb(d, "refine", "--page", "9") == 1
+    assert akc(d, "refine", "--page", "9") == 1
 
 
 def test_listing_by_objective_keeps_order(d, capsys):
-    kb(d, "refine", "-o", "web")
+    akc(d, "refine", "-o", "web")
     ids = first_column(capsys.readouterr().out)
     assert ids == [i for i in REFINE if Board(d).find_task(i).objective == "Web"]
-    kb(d, "ls", "-o", "infra")
+    akc(d, "ls", "-o", "infra")
     assert all(" Infra " in l for l in capsys.readouterr().out.splitlines()[1:])
 
 
 def test_aliases_obj_and_add(d, capsys):
-    assert kb(d, "obj") == 0
+    assert akc(d, "obj") == 0
     out = capsys.readouterr().out
     assert out.splitlines()[0].split() == ["OBJETIVO", "PRIORIDAD", "ESTADO", "PODREDUMBRE"]
-    assert kb(d, "obj", "pause", "Web") == 0
-    assert kb(d, "add", "-y", "--title", "X", "-c", "ok") == 0
+    assert akc(d, "obj", "pause", "Web") == 0
+    assert akc(d, "add", "-y", "--title", "X", "-c", "ok") == 0
 
 
 def test_order_same_with_old_hex_ids(tmp_path):
@@ -135,14 +135,14 @@ def test_new_tui_task_gets_next_number(d):
 
 
 def test_numeric_ids_are_exact(d, capsys):
-    assert kb(d, "done", "99") == 1  # no hay 99; nunca se toma la 9 o la 99x
+    assert akc(d, "done", "99") == 1  # no hay 99; nunca se toma la 9 o la 99x
 
 
 # ── flujo ────────────────────────────────────────────────────────────────
 
 
 def test_refine_by_id(d):
-    assert kb(d, "refine", REFINE[2], REFINE[0]) == 0
+    assert akc(d, "refine", REFINE[2], REFINE[0]) == 0
     b = Board(d)
     for tid in (REFINE[0], REFINE[2]):
         assert b.find_task(tid).status == Status.REFINED
@@ -150,13 +150,13 @@ def test_refine_by_id(d):
 
 
 def test_refine_rejects_task_not_in_listing(d, capsys):
-    assert kb(d, "refine", N["r0000001"]) == 1
+    assert akc(d, "refine", N["r0000001"]) == 1
     assert "no está en este listado" in capsys.readouterr().err
 
 
 def test_batch_respects_wip_in_panel_order(tmp_path, capsys):
     d = write_board(tmp_path / "t", global_wip=4)  # 3 en curso: cabe 1 no-expedito
-    assert kb(d, "batch", N["r0000001"], N["r0000002"], N["r0000004"]) == 0
+    assert akc(d, "batch", N["r0000001"], N["r0000002"], N["r0000004"]) == 0
     b = Board(d)
     assert b.find_task(N["r0000002"]).status == Status.DOING  # va antes en el orden
     assert b.find_task(N["r0000001"]).status == Status.REFINED  # ya no hay hueco
@@ -165,15 +165,15 @@ def test_batch_respects_wip_in_panel_order(tmp_path, capsys):
 
 
 def test_work_and_done(d):
-    assert kb(d, "work", WORK[0]) == 0
-    assert kb(d, "done", N["b0000001"]) == 0
+    assert akc(d, "work", WORK[0]) == 0
+    assert akc(d, "done", N["b0000001"]) == 0
     b = Board(d)
     assert b.find_task(WORK[0]).status == Status.DONE
     assert b.find_task(N["b0000001"]).completed_at == date.today()
 
 
 def test_mv_blocked_refused(d, capsys):
-    assert kb(d, "mv", N["b0000008"], "doing") == 1
+    assert akc(d, "mv", N["b0000008"], "doing") == 1
     assert "Bloqueada" in capsys.readouterr().err
 
 
@@ -182,14 +182,14 @@ def test_mv_blocked_refused(d, capsys):
 
 def test_objective_commands(d, capsys):
     # el fixture ya tiene 5 activos y el tope por defecto es 4
-    assert kb(d, "objective", "add", "Nuevo", "Una descripción", "-p", "1") == 1
+    assert akc(d, "objective", "add", "Nuevo", "Una descripción", "-p", "1") == 1
     assert "objetivos activos" in capsys.readouterr().err
-    assert kb(d, "settings", "set", "max_active_objectives", "6") == 0
-    assert kb(d, "objective", "add", "Nuevo", "Una descripción", "-p", "1") == 0
+    assert akc(d, "settings", "set", "max_active_objectives", "6") == 0
+    assert akc(d, "objective", "add", "Nuevo", "Una descripción", "-p", "1") == 0
     capsys.readouterr()
-    assert kb(d, "objective", "pause", "Web") == 0
-    assert kb(d, "objective", "priority", "infra", "0") == 0
-    kb(d, "objective")
+    assert akc(d, "objective", "pause", "Web") == 0
+    assert akc(d, "objective", "priority", "infra", "0") == 0
+    akc(d, "objective")
     out = capsys.readouterr().out
     rows = {l.split()[0]: l.split()[1:4] for l in out.splitlines()[3:]}  # tras la cabecera
     assert rows["Web"] == ["P0", "apagado", "-"]
@@ -202,10 +202,10 @@ def test_repetitive_commands(d, capsys):
         {"id": "54fb9caa", "name": "Limpiar baño", "interval_days": 14,
          "last_done": "2026-11-13", "created_at": "2026-11-01"},
     ]))
-    assert kb(d, "repetitive", "add", "Regar", "3") == 0
-    assert kb(d, "repetitive", "done", "2", "--date", "01/12/2026") == 0
+    assert akc(d, "repetitive", "add", "Regar", "3") == 0
+    assert akc(d, "repetitive", "done", "2", "--date", "01/12/2026") == 0
     capsys.readouterr()
-    kb(d, "repetitive")
+    akc(d, "repetitive")
     lines = capsys.readouterr().out.splitlines()
     # la antigua recibe el id 1; la más urgente primero
     assert [l.split() for l in lines] == [
@@ -213,7 +213,7 @@ def test_repetitive_commands(d, capsys):
         ["1", "Limpiar", "baño", "27/11/2026", "14", "días"],
         ["2", "Regar", "04/12/2026", "3", "días"],
     ]
-    assert kb(d, "repetitive", "rm", "1") == 0
+    assert akc(d, "repetitive", "rm", "1") == 0
 
 
 # ── crear y editar ───────────────────────────────────────────────────────
@@ -223,7 +223,7 @@ def _fake_editor(tmp_path: Path, monkeypatch, script: str) -> None:
     path = tmp_path / "fake_editor.py"
     path.write_text(textwrap.dedent(script))
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("KANBAN_EDITOR", f"{sys.executable} {path}")
+    monkeypatch.setenv("AKC_EDITOR", f"{sys.executable} {path}")
 
 
 FILL_BODY = """
@@ -241,7 +241,7 @@ def test_new_asks_fields_then_vim(d, tmp_path, monkeypatch, capsys):
     answers = ["Escribir tests", "infra", "fixed_date", "9", "1", "", "32/01/2027",
                "24/12/2027", "qa, ci", ""]
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(answers) + "\n"))
-    assert kb(d, "new") == 0
+    assert akc(d, "new") == 0
     out = capsys.readouterr().out
     assert "Tipo (standard, fixed_date, expedite, intangible) [standard]:" in out
     assert "Objetivo (Web, Libro, Infra, Gemelo, Salud, Apagado)" in out
@@ -259,7 +259,7 @@ def test_new_reasks_after_invalid_characters(d, tmp_path, monkeypatch, capsys):
     # un carácter borrado a medias llega como \ufffd: se vuelve a preguntar
     answers = ["Tarea", "web", "standard", "3", "\ufffd", "", "", ""]
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(answers) + "\n"))
-    assert kb(d, "new") == 0
+    assert akc(d, "new") == 0
     assert "carácter no válido" in capsys.readouterr().out
     assert Board(d).find_task(str(len(N) + 1)).due_date is None
 
@@ -268,7 +268,7 @@ def test_new_cancelled_in_vim(d, tmp_path, monkeypatch):
     _fake_editor(tmp_path, monkeypatch, "import sys; sys.exit(1)\n")  # como :cq
     monkeypatch.setattr(sys, "stdin", io.StringIO("T\n\n\n\n\n\n\n"))
     before = len(list(d.glob("*.md")))
-    assert kb(d, "new") == 0
+    assert akc(d, "new") == 0
     assert len(list(d.glob("*.md"))) == before
 
 
@@ -285,16 +285,16 @@ def test_edit_invalid_reopens_then_fixes(d, tmp_path, monkeypatch):
         open(p, 'w').write(s)
     """)
     tid = N["r0000001"]
-    assert kb(d, "edit", tid) == 0
+    assert akc(d, "edit", tid) == 0
     t = Board(d).find_task(tid)
     assert t.title == "cambiada" and t.status == Status.REFINED
     assert "# ERROR" not in t.path.read_text()
 
 
 def test_edit_with_flags_no_vim(d, monkeypatch):
-    monkeypatch.setenv("KANBAN_EDITOR", "false")  # si se abriera vim, cancelaría
+    monkeypatch.setenv("AKC_EDITOR", "false")  # si se abriera vim, cancelaría
     tid = N["b0000001"]
-    assert kb(d, "edit", tid, "--title", "Nuevo título", "-p", "0", "--due", "24/12/2027",
+    assert akc(d, "edit", tid, "--title", "Nuevo título", "-p", "0", "--due", "24/12/2027",
               "--labels", "bug, prod", "--type", "fixed_date", "-o", "infra",
               "--blocked-by", N["b0000003"], "-d", "Otra descripción") == 0
     t = Board(d).find_task(tid)
@@ -303,37 +303,37 @@ def test_edit_with_flags_no_vim(d, monkeypatch):
     assert t.description == "Otra descripción"
     assert t.acceptance_criteria  # lo que no se toca se conserva
     # quitar fecha de una fixed_date no se permite; quitar el bloqueo sí
-    assert kb(d, "edit", tid, "--due", "") == 1
-    assert kb(d, "edit", tid, "--blocked-by", "") == 0
+    assert akc(d, "edit", tid, "--due", "") == 1
+    assert akc(d, "edit", tid, "--blocked-by", "") == 0
     assert Board(d).find_task(tid).blocked_by == ""
 
 
 def test_edit_flags_check_rules(d, capsys):
-    assert kb(d, "edit", N["r0000001"], "-s", "doing") == 1  # WIP lleno
+    assert akc(d, "edit", N["r0000001"], "-s", "doing") == 1  # WIP lleno
     assert "WIP" in capsys.readouterr().err
     assert Board(d).find_task(N["r0000001"]).status == Status.REFINED
-    assert kb(d, "edit", N["b0000001"], "--blocked-by", N["r0000003"]) == 1  # otro objetivo
+    assert akc(d, "edit", N["b0000001"], "--blocked-by", N["r0000003"]) == 1  # otro objetivo
     with pytest.raises(SystemExit):
-        kb(d, "edit", N["b0000001"], "-p", "9")
+        akc(d, "edit", N["b0000001"], "-p", "9")
     assert "invalid priority" in capsys.readouterr().err
 
 
 def test_new_with_flags(d, monkeypatch, capsys):
-    monkeypatch.setenv("KANBAN_EDITOR", "false")
+    monkeypatch.setenv("AKC_EDITOR", "false")
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))  # no debe preguntar nada
-    assert kb(d, "new", "-y", "--title", "Pagar luz", "--type", "fixed_date",
+    assert akc(d, "new", "-y", "--title", "Pagar luz", "--type", "fixed_date",
               "--due", "24/12/2027", "-o", "salud", "-c", "Recibo pagado") == 0
     t = Board(d).find_task(str(len(N) + 1))
     assert (t.title, t.objective, t.due_date, t.priority) == ("Pagar luz", "Salud", date(2027, 12, 24), 3)
     assert t.acceptance_criteria == "Recibo pagado" and t.status == Status.BACKLOG
-    assert kb(d, "new", "-y", "--title", "Sin fecha", "--type", "fixed_date", "-c", "x") == 1
+    assert akc(d, "new", "-y", "--title", "Sin fecha", "--type", "fixed_date", "-c", "x") == 1
 
 
 def test_new_flags_skip_only_those_questions(d, tmp_path, monkeypatch, capsys):
     _fake_editor(tmp_path, monkeypatch, FILL_BODY)
     # solo se preguntan prioridad, fecha, etiquetas y estado
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n\n\n\n"))
-    assert kb(d, "new", "--title", "Con flags", "-o", "web", "--type", "intangible") == 0
+    assert akc(d, "new", "--title", "Con flags", "-o", "web", "--type", "intangible") == 0
     out = capsys.readouterr().out
     assert "Título" not in out and "Objetivo" not in out and "Tipo" not in out
     assert "Prioridad" in out and "Estado" in out
@@ -342,7 +342,7 @@ def test_new_flags_skip_only_those_questions(d, tmp_path, monkeypatch, capsys):
 
 
 def test_metrics_plain(d, capsys):
-    assert kb(d, "metrics", "-W", "60", "-H", "8") == 0
+    assert akc(d, "metrics", "-W", "60", "-H", "8") == 0
     out = capsys.readouterr().out
     assert "█" in out and "\x1b[" not in out
 
@@ -351,14 +351,14 @@ def test_help_explains_ids(capsys):
     with pytest.raises(SystemExit):
         cli.main(["done", "-h"])
     out = capsys.readouterr().out
-    assert out.startswith("usage: kb done [-h] <id> [<id> ...]")
+    assert out.startswith("usage: akc done [-h] <id> [<id> ...]")
     assert "the number on the left of every listing" in out
 
 
 def test_help_command_and_group_helps(capsys):
     assert cli.main(["help", "objective"]) == 0
     out = capsys.readouterr().out
-    assert "usage: kb objective [<subcommand>] [<args>]" in out
+    assert "usage: akc objective [<subcommand>] [<args>]" in out
     assert "priority <name> <0-5>" in out
     assert cli.main(["help", "repetitive"]) == 0
     assert "add <name> <days>" in capsys.readouterr().out
