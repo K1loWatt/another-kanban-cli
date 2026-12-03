@@ -1,6 +1,6 @@
 [project]
 name = "akc"
-version = "3.3.0"
+version = "3.4.0"
 description = "akc: another kanban cli. Kanban por objetivos en la línea de órdenes."
 readme = "README.md"
 license = { text = "MIT" }

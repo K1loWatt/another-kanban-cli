@@ -24,17 +24,17 @@ def load_json_list(path: Path) -> list:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, list):
-            raise ValueError("no es una lista")
+            raise ValueError("not a list")
         return data
     except Exception as exc:
-        logger.exception("no se pudo leer %s", path)
-        raise DataError(f"no se puede leer {path} ({exc}); arréglalo a mano, "
-                        "no se ha tocado") from exc
+        logger.exception("could not read %s", path)
+        raise DataError(f"can't read {path} ({exc}); fix it by hand, "
+                        "it hasn't been touched") from exc
 
 
 def save_json_list(path: Path, items: list) -> None:
     write_atomic(path, json.dumps(items, indent=2, ensure_ascii=False))
-    logger.info("guardado %s", path.name)
+    logger.info("saved %s", path.name)
 
 
 def ensure_tasks_dir(tasks_dir: Path) -> Path:
@@ -53,7 +53,7 @@ def load_all_tasks(tasks_dir: Path, broken: list[Path] | None = None) -> list[Ta
         except Exception:
             if path not in _reported:
                 _reported.add(path)
-                logger.exception("no se pudo cargar la tarea %s", path)
+                logger.exception("could not load task %s", path)
             if broken is not None:
                 broken.append(path)
     return tasks
@@ -71,7 +71,7 @@ def save_task(tasks_dir: Path, task: Task) -> Task:
     if task.path is None:
         task.path = tasks_dir / task.filename()
     write_atomic(task.path, task.to_markdown())
-    logger.info("guardada %s (%s) en %s", task.id, task.status.value, task.path.name)
+    logger.info("saved %s (%s) in %s", task.id, task.status.value, task.path.name)
     return task
 
 

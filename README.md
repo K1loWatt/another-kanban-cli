@@ -9,47 +9,61 @@ CLI de kanban por objetivos. Usa los mismos archivos que Kanban TUI. Texto plano
 curl -fsSL https://raw.githubusercontent.com/K1loWatt/another-kanban-cli/main/scripts/install.sh | sh
 ```
 
-Se instala todo en `~/.akc`:
-
 ```
-~/.akc/bin/akc         el binario (lo que se reemplaza al actualizar)
+~/.local/bin/akc       el binario (lo único que se reemplaza al actualizar)
 ~/.akc/config.json     ajustes (tasks_dir)
 ~/.akc/tasks/          tus tareas, por defecto
-~/.local/bin/akc       enlace al binario, para tenerlo en el PATH
+~/.akc/akc.log         el log
 ```
 
 Para actualizar, vuelve a ejecutar el mismo comando: solo cambia el binario y
-nunca toca las tareas ni la configuración. `AKC_HOME` cambia `~/.akc` por otra
-carpeta.
+nunca toca las tareas ni la configuración. `AKC_BIN_DIR` cambia `~/.local/bin`
+y `AKC_HOME` cambia `~/.akc`. Si tenías una versión anterior (binario en
+`~/.akc/bin` y enlace en `~/.local/bin`), el instalador la sustituye.
 
-La ayuda está en inglés: `akc -h`, `akc <command> -h`, `akc help <command>`
-(p. ej. `akc help objective`, `akc help repetitive`).
+Toda la CLI está en inglés (ayuda, preguntas, listados y errores); el
+contenido de las tareas es el que tú escribas. Ayuda: `akc -h`,
+`akc <command> -h`, `akc help <command>` (p. ej. `akc help objective`).
 
 ## Flujo
 
-Cada orden es una columna. Sin ids, la lista. Con ids, mete en ella tareas de
-la columna anterior. Se pueden pasar varias de golpe.
-
 ```
-refine --todo <id>--> todo --doing <id>--> doing --done <id>--> done
-
-akc refine            lista las que hay que refinar, en orden
-akc todo a12 a15      pasa la a12 y la a15 (de refine) a todo
-akc todo              lista las de todo, en orden
-akc doing a15         empieza la a15 (de todo), si no está bloqueada
-akc doing             lista las que están en curso
-akc done a15 a16      termina la a15 y la a16 (de doing)
-akc done              lista las terminadas, la más reciente primero
+backlog --akc <id> refined--> refined --akc <id> doing--> doing --akc <id> done--> done
 ```
 
-Si alguna de las tareas no está en la columna anterior, no se mueve ninguna.
-Para saltar columnas está `akc mv <id> <estado>`. En el archivo, "todo" sigue
-llamándose `refined`, como en la TUI.
+Para listar, una orden por columna:
 
-Los listados son tablas con cabecera: `ID  TAREA  OBJETIVO  PODREDUMBRE`
-(cuánto lleva el objetivo sin terminar nada: 100% = su plazo entero, que va de
-4 días en P0 a 14 en P5; puede pasar de 100%). Hay 20 tareas por página; usa `--page 2` y `--per-page N` para ver más,
-y `-o <objetivo>` para ver solo las de un objetivo (`akc refine -o Web`,
+```
+akc backlog           el backlog, en orden
+akc refined           las refinadas, listas para hacer, en orden (alias: akc refine)
+akc doing             las que están en curso
+akc done              las terminadas, la más reciente primero
+```
+
+Para mover, el id (o varios) y la columna de destino:
+
+```
+akc a12 a15 refined   pasa la a12 y la a15 del backlog a refined
+akc a15 doing         empieza la a15 (de refined), si no está bloqueada
+akc a15 a16 done      termina la a15 y la a16 (de doing)
+akc a12 backlog       devuelve la a12 de refined al backlog
+```
+
+Basta con la letra de la columna: `akc a12 r` (refined), `akc a15 d` (doing),
+`akc a15 o` (done), `akc a12 b` (backlog).
+Solo se mueven tareas de la columna anterior; si alguna no está ahí, no se mueve
+ninguna. Para mover una tarea a cualquier columna está `akc mv <id> <estado>`.
+
+Los listados son tablas con cabecera: `ID  TASK  OBJECTIVE  ROT` (ROT es la
+podredumbre del objetivo, `fresh` → `going off` → `rotten` → `very rotten`:
+cuánto lleva sin terminar nada: 100% = su plazo entero, que va de
+4 días en P0 a 14 en P5; puede pasar de 100%).
+
+Todos los listados (tareas, objetivos y repetitivas) van de 20 en 20 y
+terminan siempre con una línea que dice en qué página estás, cuántas hay y si
+quedan más: `page 1/3 · 45 tasks · 2 more pages, next: --page 2` (o
+`· last page`). Usa `--page N` y `--per-page N` para moverte,
+y `-o <objetivo>` para ver solo las de un objetivo (`akc backlog -o Web`,
 `akc ls -o Web`).
 
 Cada tarea tiene un id de una letra y hasta 3 cifras: a1…a999, b1…b999, …
@@ -69,24 +83,35 @@ akc new  (o akc add)             pregunta los campos y abre vim para el resto
 akc edit ID                     abre el .md en vim
 akc show ID                     imprime el .md
 akc ls [-o OBJ] [-s ESTADO] [-a]   id  tarea  estado  objetivo  podredumbre
-akc mv ID ESTADO                backlog | todo | doing | done
+akc mv ID ESTADO                backlog | refined | doing | done
 akc archive ID... / akc unarchive ID...
 ```
 
 Los campos se pueden dar con flags, en `akc new` y en `akc edit`:
 `--title`, `-o/--objective`, `--type`, `-p/--priority`, `--due DD/MM/AAAA`,
 `--labels a,b`, `-s/--status`, `--blocked-by ID`, `-d/--description` y
-`-c/--criteria`. Con `""` se vacía un campo (`--due ""`).
+`-c/--criteria`. Con `""` se vacía un campo (`--due ""`, `--blocked-by ""`).
+
+`--blocked-by` (y la pregunta "Blocked by" de `akc new`, y el campo
+`blocked_by` en vim) acepta el id de otra tarea del mismo objetivo. Mientras esa
+tarea no esté terminada, la bloqueada no sale en los listados y no puede pasar
+a doing.
 
 ```
 akc edit a12 -p 1 --due 24/12/2026       cambia solo esos campos, sin vim
+akc edit a12 --blocked-by a7             bloqueada por la a7 (mismo objetivo)
 akc new --title "Revisar logs" -o Web    pregunta solo lo que falta
 akc new -y --title "Pagar luz" --type fixed_date --due 24/12/2026 -c "Recibo pagado"
 ```
 
 `akc new` sin flags pregunta el título, el objetivo, el tipo, la prioridad, la fecha
-(DD/MM/AAAA), las etiquetas y el estado. Muestra las opciones entre paréntesis
-y el valor por defecto entre corchetes. Después abre vim para escribir la
+(dd/mm/yyyy), las etiquetas, por qué tarea está bloqueada y el estado. En las
+preguntas con opciones basta con lo que va entre paréntesis: `Type (s)tandard,
+(f)ixed_date, (e)xpedite, (i)ntangible [standard]` acepta `f`. Cada opción tiene
+su propia letra: si dos empiezan igual, la segunda usa otra letra de su nombre
+(`(S)alud, S(i)stema`: `s` es Salud, `i` es Sistema; `(d)oing, d(o)ne`). El
+valor por defecto va entre corchetes. Las letras valen también en `--type`,
+`-s` y `akc mv` (`akc mv a12 r`). Después abre vim para escribir la
 descripción, el criterio de aceptación y el resto de campos.
 
 Al guardar en vim se valida la tarea. Si algo falla, vim se reabre con
@@ -101,7 +126,7 @@ bloqueada (`blocked_by` una tarea sin terminar).
 ## Objetivos (`akc objective` o `akc obj`)
 
 ```
-akc objective                                   id  nombre  prioridad  estado  podredumbre
+akc objective                                   ID  OBJECTIVE  PRIORITY  STATE  ROT
 akc objective add NOMBRE "descripción" [-p 0-5] [-r "por qué"]
 akc objective tasks OBJ [-s ESTADO] [-a] [--page N]   sus tareas, paginadas
 akc objective pause | resume | close | reopen | delete OBJ
@@ -109,12 +134,12 @@ akc objective priority OBJ 0-5
 ```
 
 Los objetivos también tienen id numérico (1, 2, 3…). Donde se pide un objetivo
-(`OBJ`, `-o`) vale el id o el nombre: `akc obj tasks 2`, `akc refine -o Web`.
+(`OBJ`, `-o`) vale el id o el nombre: `akc obj tasks 2`, `akc refined -o Web`.
 
 ## Repetitivas
 
 ```
-akc repetitive                         id  próximo vencimiento  intervalo  nombre
+akc repetitive                         ID  NAME  DUE  EVERY
 akc repetitive add "Limpiar baño" 14
 akc repetitive done ID... [--date DD/MM/AAAA]
 akc repetitive rm ID...
@@ -166,7 +191,7 @@ Para publicar una versión: sube `__version__` en `src/akc/__init__.py` (y
 `version` en `pyproject.toml`), haz commit en `main` y crea el tag:
 
 ```
-git tag v3.3.0 && git push origin v3.3.0
+git tag v3.4.0 && git push origin v3.4.0
 ```
 
 El workflow `.github/workflows/release.yml` comprueba que el tag está en `main`

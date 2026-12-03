@@ -40,11 +40,18 @@ def akc(d: Path, *args: str) -> int:
     return cli.main(["--tasks-dir", str(d), *args])
 
 
+def body(out: str) -> list[str]:
+    """Las filas de un listado: sin la cabecera y sin el pie de página."""
+    lines = out.strip().splitlines()
+    assert lines[-1].startswith("page "), lines[-1]
+    return lines[1:-1]
+
+
 def first_column(out: str) -> list[str]:
     """Ids de un listado (sin la cabecera ni la línea de página)."""
     lines = out.strip().splitlines()
-    assert lines[0].split()[:2] == ["ID", "TAREA"]
-    return [l.split()[0] for l in lines[1:] if not l.startswith("página ")]
+    assert lines[0].split()[:2] == ["ID", "TASK"]
+    return [l.split()[0] for l in lines[1:] if not l.startswith("page ")]
 
 
 # ── orden ────────────────────────────────────────────────────────────────
@@ -58,48 +65,53 @@ def test_panel_order_matches_tui(d):
 
 
 def test_listings_use_panel_order(d, capsys):
-    for cmd, expected in (("refine", REFINE), ("todo", BATCH), ("doing", WORK)):
+    for cmd, expected in (("backlog", REFINE), ("refined", BATCH), ("doing", WORK)):
         akc(d, cmd)
         assert first_column(capsys.readouterr().out) == expected
 
 
 def test_listing_table_has_fixed_columns(d, capsys, monkeypatch):
     monkeypatch.setenv("COLUMNS", "120")
-    akc(d, "refine")
+    akc(d, "backlog")
     lines = capsys.readouterr().out.splitlines()
     header = lines[0]
-    assert header.split() == ["ID", "TAREA", "OBJETIVO", "PODREDUMBRE"]
-    col = header.index("OBJETIVO")
-    for line in lines[1:]:
+    assert header.split() == ["ID", "TASK", "OBJECTIVE", "ROT"]
+    col = header.index("OBJECTIVE")
+    for line in lines[1:-1]:
         assert line[col - 2 : col] == "  " and line[col] != " "  # misma columna
     infra = next(l for l in lines if "infra con fecha" in l)
     assert infra[col:].startswith("Infra") and "%" in infra
 
 
 def test_pagination(d, capsys):
-    akc(d, "refine", "--per-page", "5")
+    akc(d, "backlog", "--per-page", "5")
     out = capsys.readouterr().out.splitlines()
     assert first_column("\n".join(out)) == REFINE[:5]
-    assert out[-1] == f"página 1/3 · {len(REFINE)} tareas · siguiente: --page 2"
-    akc(d, "refine", "--per-page", "5", "--page", "3")
+    assert out[-1] == f"page 1/3 · {len(REFINE)} tasks · 2 more pages, next: --page 2"
+    akc(d, "backlog", "--per-page", "5", "--page", "2")
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        f"page 2/3 · {len(REFINE)} tasks · 1 more page, next: --page 3")
+    akc(d, "backlog", "--per-page", "5", "--page", "3")
     out = capsys.readouterr().out
     assert first_column(out) == REFINE[10:]
-    assert out.strip().splitlines()[-1] == f"página 3/3 · {len(REFINE)} tareas"
-    assert akc(d, "refine", "--page", "9") == 1
+    assert out.strip().splitlines()[-1] == f"page 3/3 · {len(REFINE)} tasks · last page"
+    akc(d, "backlog")  # una sola página: también dice cuál y cuántas
+    assert capsys.readouterr().out.splitlines()[-1] == f"page 1/1 · {len(REFINE)} tasks"
+    assert akc(d, "backlog", "--page", "9") == 1
 
 
 def test_listing_by_objective_keeps_order(d, capsys):
-    akc(d, "refine", "-o", "web")
+    akc(d, "backlog", "-o", "web")
     ids = first_column(capsys.readouterr().out)
     assert ids == [i for i in REFINE if Board(d).find_task(i).objective == "Web"]
     akc(d, "ls", "-o", "infra")
-    assert all(" Infra " in l for l in capsys.readouterr().out.splitlines()[1:])
+    assert all(" Infra " in l for l in body(capsys.readouterr().out))
 
 
 def test_aliases_obj_and_add(d, capsys):
     assert akc(d, "obj") == 0
     out = capsys.readouterr().out
-    assert out.splitlines()[0].split() == ["ID", "OBJETIVO", "PRIORIDAD", "ESTADO", "PODREDUMBRE"]
+    assert out.splitlines()[0].split() == ["ID", "OBJECTIVE", "PRIORITY", "STATE", "ROT"]
     assert akc(d, "obj", "pause", "Web") == 0
     assert akc(d, "add", "-y", "--title", "X", "-c", "ok") == 0
 
@@ -157,41 +169,46 @@ def test_ids_are_exact_and_case_insensitive(d, capsys):
 # ── flujo ────────────────────────────────────────────────────────────────
 
 
-def test_refine_only_lists_and_old_commands_are_gone(d):
-    for args in (["refine", REFINE[0]], ["batch"], ["work"]):
+def test_old_commands_are_gone(d):
+    for args in (["batch"], ["work"], ["todo"], ["refined", REFINE[0]], ["doing", REFINE[0]]):
         with pytest.raises(SystemExit):
             akc(d, *args)
 
 
-def test_todo_moves_from_refine(d, capsys):
-    assert akc(d, "todo", REFINE[2], REFINE[0]) == 0
+def test_refine_moves_from_backlog_in_order(d, capsys):
+    assert akc(d, REFINE[3], REFINE[0], REFINE[1], "refined") == 0
     assert capsys.readouterr().out.splitlines() == [
-        f"{i}  todo  {Board(d).find_task(i).title}" for i in (REFINE[0], REFINE[2])]
+        f"{i}  refined  {Board(d).find_task(i).title}" for i in REFINE[:2] + [REFINE[3]]]
     b = Board(d)
-    for tid in (REFINE[0], REFINE[2]):
-        assert b.find_task(tid).status == Status.REFINED
+    for tid in (REFINE[0], REFINE[1], REFINE[3]):
+        assert b.find_task(tid).status == Status.REFINED  # en el archivo, como en la TUI
         assert b.find_task(tid).refined_at == date.today()
+    assert akc(d, "backlog") == 0
+    assert first_column(capsys.readouterr().out) == [REFINE[2]] + REFINE[4:]
+    assert akc(d, "refine") == 0  # alias de refined
+    assert set(first_column(capsys.readouterr().out)) == set(BATCH + REFINE[:2] + [REFINE[3]])
 
 
 def test_moves_only_from_previous_column(d, capsys):
-    assert akc(d, "todo", N["r0000001"]) == 1  # ya está en todo
-    assert f"{N['r0000001']} (todo) no está en «akc refine»" in capsys.readouterr().err
-    assert akc(d, "doing", REFINE[0]) == 1  # está en refine, no en todo
-    assert akc(d, "done", BATCH[0]) == 1  # está en todo, no en doing
+    assert akc(d, N["r0000001"], "refined") == 1  # ya está en refined
+    assert f"task {N['r0000001']} (refined) is not in 'akc backlog'" in capsys.readouterr().err
+    assert akc(d, REFINE[0], "doing") == 1  # está en backlog, no en refined
+    assert f"task {REFINE[0]} (backlog) is not in 'akc refined'" in capsys.readouterr().err
+    assert akc(d, BATCH[0], "done") == 1  # está en refined, no en doing
     # si una falla no se mueve ninguna
-    assert akc(d, "todo", REFINE[0], N["r0000001"]) == 1
+    assert akc(d, REFINE[0], N["r0000001"], "refined") == 1
     assert Board(d).find_task(REFINE[0]).status == Status.BACKLOG
 
 
-def test_doing_has_no_wip_limit(d, capsys):
-    assert akc(d, "doing", *BATCH) == 0  # ya hay 3 en curso: sin límite entran todas
+def test_doing_moves_from_refine_without_wip_limit(d, capsys):
+    assert akc(d, *BATCH, "doing") == 0  # ya hay 3 en curso: sin límite entran todas
     assert capsys.readouterr().out.splitlines() == [
-        f"{i}  doing  {Board(d).find_task(i).title}" for i in BATCH]  # en el orden de todo
+        f"{i}  doing  {Board(d).find_task(i).title}" for i in BATCH]  # en el orden de refine
     assert all(Board(d).find_task(i).status == Status.DOING for i in BATCH)
 
 
 def test_done_moves_from_doing_and_lists(d, capsys):
-    assert akc(d, "done", WORK[0], WORK[1]) == 0
+    assert akc(d, WORK[0], WORK[1], "done") == 0
     b = Board(d)
     assert b.find_task(WORK[0]).status == Status.DONE
     assert b.find_task(WORK[0]).completed_at == date.today()
@@ -201,17 +218,28 @@ def test_done_moves_from_doing_and_lists(d, capsys):
     assert set(listed[:2]) == {WORK[0], WORK[1]}  # las de hoy primero
 
 
-def test_status_todo_name(d, capsys):
-    assert akc(d, "mv", REFINE[0], "todo") == 0
+def test_status_names_and_prefixes(d, capsys):
+    assert akc(d, "mv", REFINE[0], "r") == 0  # basta la inicial
     assert Board(d).find_task(REFINE[0]).status == Status.REFINED
+    assert akc(d, "mv", REFINE[0], "refined") == 0
+    assert akc(d, "mv", REFINE[0], "d") == 0  # d = doing
+    assert Board(d).find_task(REFINE[0]).status == Status.DOING
+    assert akc(d, "mv", REFINE[0], "o") == 0  # o = done (la d ya es de doing)
+    assert Board(d).find_task(REFINE[0]).status == Status.DONE
     capsys.readouterr()
-    akc(d, "ls", "-s", "todo")
-    assert all(" todo " in l for l in capsys.readouterr().out.splitlines()[1:])
+    assert akc(d, "mv", REFINE[0], "do") == 1  # principio de doing y de done
+    assert "could be doing, done" in capsys.readouterr().err
+    akc(d, "ls", "-s", "ref")
+    assert all(" refined " in l for l in body(capsys.readouterr().out))
+    assert akc(d, "edit", REFINE[1], "--type", "f", "--due", "24/12/2027", "-s", "b") == 0
+    assert Board(d).find_task(REFINE[1]).service_class == ServiceClass.FIXED_DATE
+    with pytest.raises(SystemExit):
+        akc(d, "edit", REFINE[1], "--type", "x")
 
 
 def test_mv_blocked_refused(d, capsys):
     assert akc(d, "mv", N["b0000008"], "doing") == 1
-    assert "bloqueada por" in capsys.readouterr().err
+    assert "blocked by" in capsys.readouterr().err
 
 
 # ── objetivos y repetitivas ──────────────────────────────────────────────
@@ -226,11 +254,12 @@ def test_objective_commands(d, capsys):
     akc(d, "objective")
     out = capsys.readouterr().out
     lines = out.splitlines()[2:]
-    assert lines[0].split() == ["ID", "OBJETIVO", "PRIORIDAD", "ESTADO", "PODREDUMBRE"]
-    rows = {l.split()[1]: l.split()[:1] + l.split()[2:5] for l in lines[1:]}
-    assert rows["Web"] == [OBJ_ID["Web"], "P0", "apagado", "-"]
-    assert rows["Infra"][:3] == [OBJ_ID["Infra"], "P0", "activo"] and rows["Infra"][3].endswith("%")
-    assert rows["Nuevo"][:3] == ["7", "P1", "activo"]  # siguiente número libre
+    assert lines[0].split() == ["ID", "OBJECTIVE", "PRIORITY", "STATE", "ROT"]
+    rows = {l.split()[1]: l.split()[:1] + l.split()[2:5] for l in lines[1:-1]}
+    assert lines[-1] == "page 1/1 · 7 objectives"
+    assert rows["Web"] == [OBJ_ID["Web"], "P0", "paused", "-"]
+    assert rows["Infra"][:3] == [OBJ_ID["Infra"], "P0", "active"] and rows["Infra"][3].endswith("%")
+    assert rows["Nuevo"][:3] == ["7", "P1", "active"]  # siguiente número libre
 
 
 # Ids que la migración da a los objetivos del fixture (por fecha de creación).
@@ -239,16 +268,16 @@ OBJ_ID = {"Infra": "1", "Gemelo": "2", "Web": "3", "Apagado": "4", "Libro": "5",
 
 def test_objective_ids_migrated(d, capsys):
     assert akc(d, "objective") == 0
-    assert "ids numéricos a 6 objetivo(s)" in capsys.readouterr().err
+    assert "gave numeric ids to 6 objective(s)" in capsys.readouterr().err
     data = json.loads((d / "objectives.json").read_text())
     assert {o["name"]: o["id"] for o in data} == OBJ_ID
     assert akc(d, "objective") == 0
-    assert "objetivo" not in capsys.readouterr().err  # solo la primera vez
+    assert "objective" not in capsys.readouterr().err  # solo la primera vez
     # el id vale donde se pide un objetivo, y nunca como prefijo de otro
     assert akc(d, "objective", "priority", OBJ_ID["Salud"], "2") == 0
     assert Board(d).find_objective("Salud").priority == 2
-    assert akc(d, "refine", "-o", OBJ_ID["Web"]) == 0
-    ids = [l.split()[0] for l in capsys.readouterr().out.splitlines()[2:]]
+    assert akc(d, "backlog", "-o", OBJ_ID["Web"]) == 0
+    ids = first_column("\n".join(capsys.readouterr().out.splitlines()[1:]))
     assert ids == [i for i in REFINE if Board(d).find_task(i).objective == "Web"]
 
 
@@ -260,19 +289,19 @@ def test_objective_tasks(d, capsys):
     assert akc(d, "ls", "-o", "Web") == 0
     assert capsys.readouterr().out == by_id
     rows = by_id.splitlines()
-    assert rows[0].split()[:3] == ["ID", "TAREA", "ESTADO"]
-    assert all(" Web " in r for r in rows[1:])
+    assert rows[0].split()[:3] == ["ID", "TASK", "STATUS"]
+    assert all(" Web " in r for r in body(by_id))
     # paginación y filtro de estado
     assert akc(d, "obj", "tasks", "web", "--per-page", "2") == 0
     out = capsys.readouterr().out.splitlines()
-    assert len(out) == 4 and out[-1].startswith("página 1/")
+    assert len(out) == 4 and out[-1].startswith("page 1/")
     assert out[1:3] == rows[1:3]
     assert akc(d, "obj", "tasks", "Web", "--per-page", "2", "--page", "2") == 0
     assert capsys.readouterr().out.splitlines()[1:3] == rows[3:5]
     assert akc(d, "obj", "tasks", "Web", "-s", "backlog") == 0
-    assert all(" backlog " in r for r in capsys.readouterr().out.splitlines()[1:])
+    assert all(" backlog " in r for r in body(capsys.readouterr().out))
     assert akc(d, "obj", "tasks", "99") == 1
-    assert "No hay ningún objetivo" in capsys.readouterr().err
+    assert "no objective" in capsys.readouterr().err
 
 
 def test_default_tasks_dir_is_akc_home(tmp_path, monkeypatch):
@@ -301,10 +330,14 @@ def test_repetitive_commands(d, capsys):
     lines = capsys.readouterr().out.splitlines()
     # la antigua recibe el id 1; la más urgente primero
     assert [l.split() for l in lines] == [
-        ["ID", "NOMBRE", "VENCE", "CADA"],
-        ["1", "Limpiar", "baño", "27/11/2026", "14", "días"],
-        ["2", "Regar", "04/12/2026", "3", "días"],
+        ["ID", "NAME", "DUE", "EVERY"],
+        ["1", "Limpiar", "baño", "27/11/2026", "14", "days"],
+        ["2", "Regar", "04/12/2026", "3", "days"],
+        ["page", "1/1", "·", "2", "repetitive", "tasks"],
     ]
+    akc(d, "repetitive", "--per-page", "1")
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "page 1/2 · 2 repetitive tasks · 1 more page, next: --page 2")
     assert akc(d, "repetitive", "rm", "1") == 0
 
 
@@ -329,16 +362,18 @@ FILL_BODY = """
 
 def test_new_asks_fields_then_vim(d, tmp_path, monkeypatch, capsys):
     _fake_editor(tmp_path, monkeypatch, FILL_BODY)
-    # título, objetivo, tipo, prioridad (mal y luego bien), fecha (mal, bien), etiquetas, estado
-    answers = ["Escribir tests", "infra", "fixed_date", "9", "1", "", "32/01/2027",
-               "24/12/2027", "qa, ci", ""]
+    # título, objetivo, tipo, prioridad (mal y luego bien), fecha (mal, bien), etiquetas,
+    # bloqueada por, estado
+    answers = ["Escribir tests", "i", "f", "9", "1", "", "32/01/2027",
+               "24/12/2027", "qa, ci", "", ""]
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(answers) + "\n"))
     assert akc(d, "new") == 0
     out = capsys.readouterr().out
-    assert "Tipo (standard, fixed_date, expedite, intangible) [standard]:" in out
-    assert "Objetivo (Web, Libro, Infra, Gemelo, Salud, Apagado)" in out
-    assert "Fecha límite (DD/MM/AAAA, obligatoria):" in out
-    assert "un número del 0 al 5" in out and "formato DD/MM/AAAA" in out
+    assert "Type (s)tandard, (f)ixed_date, (e)xpedite, (i)ntangible [standard]:" in out
+    assert "Objective (W)eb, (L)ibro, (I)nfra, (G)emelo, (S)alud, (A)pagado [Web]:" in out
+    assert "Status (b)acklog, (r)efined, (d)oing, d(o)ne [backlog]:" in out
+    assert "Due date (dd/mm/yyyy, required):" in out
+    assert "a number from 0 to 5" in out and "use dd/mm/yyyy" in out
     t = Board(d).find_task(f"a{len(N) + 1}")
     assert (t.title, t.objective, t.service_class, t.priority) == ("Escribir tests", "Infra", ServiceClass.FIXED_DATE, 1)
     assert t.due_date == date(2027, 12, 24) and t.labels == ["qa", "ci"]
@@ -349,16 +384,16 @@ def test_new_asks_fields_then_vim(d, tmp_path, monkeypatch, capsys):
 def test_new_reasks_after_invalid_characters(d, tmp_path, monkeypatch, capsys):
     _fake_editor(tmp_path, monkeypatch, FILL_BODY)
     # un carácter borrado a medias llega como \ufffd: se vuelve a preguntar
-    answers = ["Tarea", "web", "standard", "3", "\ufffd", "", "", ""]
+    answers = ["Tarea", "web", "standard", "3", "\ufffd", "", "", "", ""]
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(answers) + "\n"))
     assert akc(d, "new") == 0
-    assert "carácter no válido" in capsys.readouterr().out
+    assert "invalid character" in capsys.readouterr().out
     assert Board(d).find_task(f"a{len(N) + 1}").due_date is None
 
 
 def test_new_cancelled_in_vim(d, tmp_path, monkeypatch):
     _fake_editor(tmp_path, monkeypatch, "import sys; sys.exit(1)\n")  # como :cq
-    monkeypatch.setattr(sys, "stdin", io.StringIO("T\n\n\n\n\n\n\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("T\n\n\n\n\n\n\n\n"))
     before = len(list(d.glob("*.md")))
     assert akc(d, "new") == 0
     assert len(list(d.glob("*.md"))) == before
@@ -403,7 +438,7 @@ def test_edit_with_flags_no_vim(d, monkeypatch):
 
 def test_edit_flags_check_rules(d, capsys):
     assert akc(d, "edit", N["b0000008"], "-s", "doing") == 1  # bloqueada
-    assert "bloqueada por" in capsys.readouterr().err
+    assert "blocked by" in capsys.readouterr().err
     assert Board(d).find_task(N["b0000008"]).status == Status.BACKLOG
     assert akc(d, "edit", N["b0000001"], "--blocked-by", N["r0000003"]) == 1  # otro objetivo
     with pytest.raises(SystemExit):
@@ -424,12 +459,12 @@ def test_new_with_flags(d, monkeypatch, capsys):
 
 def test_new_flags_skip_only_those_questions(d, tmp_path, monkeypatch, capsys):
     _fake_editor(tmp_path, monkeypatch, FILL_BODY)
-    # solo se preguntan prioridad, fecha, etiquetas y estado
-    monkeypatch.setattr(sys, "stdin", io.StringIO("\n\n\n\n"))
+    # solo se preguntan prioridad, fecha, etiquetas, bloqueada por y estado
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n\n\n\n\n"))
     assert akc(d, "new", "--title", "Con flags", "-o", "web", "--type", "intangible") == 0
     out = capsys.readouterr().out
-    assert "Título" not in out and "Objetivo" not in out and "Tipo" not in out
-    assert "Prioridad" in out and "Estado" in out
+    assert "Title" not in out and "Objective" not in out and "Type" not in out
+    assert "Priority" in out and "Status" in out and "Blocked by" in out
     t = Board(d).find_task(f"a{len(N) + 1}")
     assert (t.objective, t.service_class, t.acceptance_criteria) == ("Web", ServiceClass.INTANGIBLE, "Pasan en CI.")
 
@@ -442,10 +477,14 @@ def test_metrics_plain(d, capsys):
 
 def test_help_explains_ids(capsys):
     with pytest.raises(SystemExit):
-        cli.main(["done", "-h"])
+        cli.main(["move", "-h"])
     out = capsys.readouterr().out
-    assert out.startswith("usage: akc done [-h]")
-    assert "[<id> ...]" in out and "id of a task in the doing list (akc doing)" in out
+    assert out.startswith("usage: akc <id>... <status>")
+    assert "from the doing list (akc doing)" in out and "letter and number" in out
+    with pytest.raises(SystemExit):
+        cli.main(["-h"])
+    out = capsys.readouterr().out
+    assert "<id>... doing" in out and "akc a12 a15 refined" in out
 
 
 def test_help_command_and_group_helps(capsys):
@@ -484,27 +523,27 @@ def test_broken_task_is_skipped_and_logged(d, capsys):
     from akc import config
     (d / "rota.md").write_bytes(b"---\nid: a999\ntitle: \xff\xfe\n---\n")
     (d / "rota2.md").write_text("---\ncreated_at: 2026-99-99\nid: a998\n---\n\nx\n")
-    assert akc(d, "refine") == 0
+    assert akc(d, "backlog") == 0
     out, err = capsys.readouterr()
     assert first_column(out) == REFINE  # el resto se carga igual
-    assert "no se puede leer rota.md" in err and "no se puede leer rota2.md" in err
+    assert "can't read rota.md" in err and "can't read rota2.md" in err
     log = config.LOG_PATH.read_text()
-    assert "no se pudo cargar la tarea" in log and "rota.md" in log
+    assert "could not load task" in log and "rota.md" in log
     assert (d / "rota.md").read_bytes().startswith(b"---\nid: a999")  # no se toca
 
 
 def test_broken_objectives_file_is_not_overwritten(d, capsys):
     (d / "objectives.json").write_text("[{roto")
     assert akc(d, "objective", "add", "X", "y") == 1
-    assert "no se puede leer" in capsys.readouterr().err
+    assert "can't read" in capsys.readouterr().err
     assert (d / "objectives.json").read_text() == "[{roto"
 
 
 def test_unexpected_error_is_red_logged_and_no_traceback(d, capsys, monkeypatch):
     from akc import config
-    monkeypatch.setattr(cli, "cmd_refine", lambda b, a: 1 / 0)
+    monkeypatch.setattr(cli, "cmd_backlog", lambda b, a: 1 / 0)
     monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
-    assert akc(d, "refine") == 1
+    assert akc(d, "backlog") == 1
     err = capsys.readouterr().err
     assert "\x1b[31merror: division by zero" in err and "Traceback" not in err
     assert "ZeroDivisionError" in config.LOG_PATH.read_text()
@@ -512,18 +551,21 @@ def test_unexpected_error_is_red_logged_and_no_traceback(d, capsys, monkeypatch)
 
 def test_move_errors_are_red_on_a_terminal(d, capsys, monkeypatch):
     monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
-    assert akc(d, "doing", REFINE[0]) == 1
-    assert "\x1b[31merror: la tarea" in capsys.readouterr().err
+    assert akc(d, REFINE[0], "doing") == 1
+    assert "\x1b[31merror: task" in capsys.readouterr().err
     monkeypatch.setenv("NO_COLOR", "1")
-    assert akc(d, "doing", REFINE[0]) == 1
+    assert akc(d, REFINE[0], "doing") == 1
     err = capsys.readouterr().err
-    assert "error: la tarea" in err and "\x1b[" not in err
+    assert "error: task" in err and "\x1b[" not in err
 
 
 def test_moves_are_logged(d):
     from akc import config
-    assert akc(d, "todo", REFINE[0]) == 0
-    assert f"tarea {REFINE[0]}: backlog → refined" in config.LOG_PATH.read_text()
+    assert akc(d, REFINE[0], "refined") == 0
+    assert akc(d, REFINE[0], "doing") == 0
+    log = config.LOG_PATH.read_text()
+    assert f"task {REFINE[0]}: backlog → refined" in log
+    assert f"task {REFINE[0]}: refined → doing" in log
 
 
 def test_settings_only_tasks_dir(d, capsys):
@@ -531,3 +573,101 @@ def test_settings_only_tasks_dir(d, capsys):
     keys = [l.split("=")[0] for l in capsys.readouterr().out.splitlines()]
     assert keys == ["tasks_dir", "log"]
     assert akc(d, "settings", "set", "global_wip_limit", "2") == 1
+
+
+def test_option_prefixes():
+    assert cli.match_option("F", cli.TYPES) == "fixed_date"
+    assert cli.match_option("fixed_date", cli.TYPES) == "fixed_date"
+    with pytest.raises(ValueError, match="could be doing, done"):
+        cli.match_option("do", cli.STATUSES)
+    assert cli.match_option("d", cli.STATUSES) == "doing"
+    assert cli.match_option("o", cli.STATUSES) == "done"
+    # dos objetivos con la misma inicial: el segundo toma otra letra suya
+    objs = ["Salud", "Sistema", "Web", "Webinar"]
+    assert cli.option_hint(objs) == "(S)alud, S(i)stema, (W)eb, W(e)binar"
+    assert [cli.match_option(x, objs) for x in ("s", "I", "w", "e")] == objs
+    assert cli.match_option("sis", objs) == "Sistema" and cli.match_option("web", objs) == "Web"
+    with pytest.raises(ValueError, match="choose one of"):
+        cli.match_option("x", cli.TYPES)
+    assert cli.option_hint(["aa", "a"]) == "(a)a, a"  # sin letra libre: el nombre entero
+
+
+def test_new_ambiguous_answer_is_asked_again(d, tmp_path, monkeypatch, capsys):
+    _fake_editor(tmp_path, monkeypatch, FILL_BODY)
+    answers = ["T", "w", "s", "", "", "", "", "do", "d"]  # «do» es ambiguo: se repite
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(answers) + "\n"))
+    assert akc(d, "new") == 0
+    assert "'do' could be doing, done" in capsys.readouterr().out
+    assert Board(d).find_task(f"a{len(N) + 1}").status == Status.DOING
+
+
+def test_vim_opens_task_copy_silently(d, tmp_path, monkeypatch):
+    """vim recibe «silent edit <copia con el nombre de la tarea>»: sin el
+    mensaje «"/tmp/.../tarea.md" 22L» al abrir."""
+    calls = []
+    monkeypatch.setenv("AKC_EDITOR", "vim")
+    monkeypatch.setattr(cli.subprocess, "call", lambda cmd: calls.append(cmd) or 1)  # 1 = :cq
+    t = Board(d).find_task(REFINE[0])
+    assert akc(d, "edit", t.id) == 0
+    cmd = calls[0]
+    assert cmd[:2] == ["vim", "-c"] and cmd[2].startswith("silent edit ")
+    assert cmd[2].endswith("/" + t.path.name) and len(cmd) == 3
+
+
+def test_move_syntax(d, capsys):
+    # akc <id>... <estado>: también con --tasks-dir delante, mayúsculas y «move»
+    assert cli.with_move(["a12", "doing"]) == ["move", "a12", "doing"]
+    assert cli.with_move(["--tasks-dir", "x", "A1", "d"]) == ["--tasks-dir", "x", "move", "A1", "d"]
+    assert cli.with_move(["backlog"]) == ["backlog"]
+    assert akc(d, REFINE[0].upper(), "r") == 0
+    assert akc(d, "move", REFINE[0], "b") == 0  # de refined vuelve al backlog
+    t = Board(d).find_task(REFINE[0])
+    assert t.status == Status.BACKLOG and t.refined_at is None
+    with pytest.raises(SystemExit):
+        akc(d, REFINE[0])  # falta el estado
+
+
+def test_new_asks_blocked_by_same_objective(d, tmp_path, monkeypatch, capsys):
+    _fake_editor(tmp_path, monkeypatch, FILL_BODY)
+    other = N["b0000003"]  # una tarea de Infra
+    web = next(t.id for t in Board(d).tasks if t.objective == "Web" and t.status == Status.BACKLOG)
+    # bloqueada por: inexistente, de otro objetivo y, por fin, una de Web (en mayúsculas)
+    answers = ["Con bloqueo", "web", "s", "", "", "", "z999", other, web.upper(), ""]
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(answers) + "\n"))
+    assert akc(d, "new") == 0
+    out = capsys.readouterr().out
+    assert "Blocked by (id of a task in Web, empty = none):" in out
+    assert "no task with id 'z999'" in out and f"{other} belongs to Infra" in out
+    assert Board(d).find_task(f"a{len(N) + 1}").blocked_by == web
+
+
+def test_edit_blocked_by_flag_and_vim(d, tmp_path, monkeypatch, capsys):
+    tid, blocker = N["b0000001"], N["b0000002"]
+    assert Board(d).find_task(tid).objective == Board(d).find_task(blocker).objective
+    assert akc(d, "edit", tid, "--blocked-by", blocker.upper()) == 0
+    assert Board(d).find_task(tid).blocked_by == blocker
+    assert akc(d, "edit", tid, "--blocked-by", tid) == 1
+    assert "can't block itself" in capsys.readouterr().err
+    # en vim: el campo blocked_by está en la cabecera y se valida igual
+    _fake_editor(tmp_path, monkeypatch, f"""
+        import sys, re
+        p = sys.argv[-1]
+        s = open(p).read()
+        s = re.sub(r"blocked_by:.*", "blocked_by: {N['b0000003']}" if "# ERROR" not in s
+                   else "blocked_by: ''", s)
+        open(p, "w").write(s)
+    """)
+    assert akc(d, "edit", tid) == 0  # 1ª vez otro objetivo → error; 2ª vez se quita
+    assert "belongs to" in capsys.readouterr().err
+    assert Board(d).find_task(tid).blocked_by == ""
+
+
+def test_no_default_objective(tmp_path, capsys):
+    d = tmp_path / "vacio"
+    assert akc(d, "objective") == 0
+    assert capsys.readouterr().out == "(no objectives)\n"
+    assert not (d / "objectives.json").exists()
+    assert akc(d, "new", "-y", "--title", "X", "-c", "ok") == 1
+    assert "there are no objectives" in capsys.readouterr().err
+    assert akc(d, "objective", "add", "Web", "La web") == 0
+    assert [o["name"] for o in json.loads((d / "objectives.json").read_text())] == ["Web"]

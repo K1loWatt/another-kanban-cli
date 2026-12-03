@@ -10,7 +10,6 @@ from . import storage
 
 
 OBJECTIVES_FILENAME = "objectives.json"
-DEFAULT_OBJECTIVE_NAME = "General"
 PRIORITY_MIN = 0
 PRIORITY_MAX = 5
 PRIORITY_DEFAULT = 3
@@ -117,17 +116,6 @@ def visible_objectives(objectives: list[Objective]) -> list[Objective]:
     return [o for o in objectives if o.is_visible]
 
 
-def ensure_default_objective(tasks_dir: Path) -> list[Objective]:
-    """Create objectives.json with a starter objective if it doesn't exist yet."""
-    if _path(tasks_dir).exists():
-        return load_objectives(tasks_dir)
-    objectives = [
-        Objective(id="1", name=DEFAULT_OBJECTIVE_NAME, description="Objetivo general por defecto.")
-    ]
-    save_objectives(tasks_dir, objectives)
-    return objectives
-
-
 def add_objective(
     tasks_dir: Path,
     name: str,
@@ -196,7 +184,7 @@ def reopen_objective(tasks_dir: Path, objective_id: str) -> None:
 def pause_objective(tasks_dir: Path, objective_id: str) -> None:
     """Apaga un objetivo activo: sigue como carril al final del tablero (se
     puede seguir documentando/creando/editando tareas en él) pero deja de
-    pudrirse y sus tareas no salen en refine ni en todo."""
+    pudrirse y sus tareas no salen en backlog ni en refine."""
     objectives = load_objectives(tasks_dir)
     for objective in objectives:
         if objective.id == objective_id and objective.is_active:

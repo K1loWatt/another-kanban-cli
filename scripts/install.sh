@@ -1,24 +1,22 @@
 #!/bin/sh
-# Install (or update) akc — another kanban cli — into ~/.akc.
+# Install (or update) akc — another kanban cli — into ~/.local/bin.
 #
 #   curl -fsSL https://raw.githubusercontent.com/K1loWatt/another-kanban-cli/main/scripts/install.sh | sh
 #   ./scripts/install.sh dist/akc-linux-x86_64      # install a locally built binary
 #
 # Layout:
-#   ~/.akc/bin/akc         the binary (replaced on every update)
+#   ~/.local/bin/akc       the binary (replaced on every update)
 #   ~/.akc/config.json     settings (created by akc, never touched here)
 #   ~/.akc/tasks/          your tasks (created by akc, never touched here)
-#   ~/.local/bin/akc       symlink to ~/.akc/bin/akc, so it's on your PATH
+#   ~/.akc/akc.log         the log (created by akc)
 #
-# AKC_HOME changes ~/.akc; AKC_LINK_DIR changes ~/.local/bin.
+# AKC_BIN_DIR changes ~/.local/bin; AKC_HOME changes ~/.akc.
 set -eu
 
 REPO="K1loWatt/another-kanban-cli"
 AKC_HOME="${AKC_HOME:-$HOME/.akc}"
-BIN_DIR="$AKC_HOME/bin"
+BIN_DIR="${AKC_BIN_DIR:-$HOME/.local/bin}"
 BIN="$BIN_DIR/akc"
-LINK_DIR="${AKC_LINK_DIR:-$HOME/.local/bin}"
-LINK="$LINK_DIR/akc"
 
 mkdir -p "$BIN_DIR"
 tmp="$BIN_DIR/.akc.new"
@@ -40,20 +38,20 @@ else
 fi
 
 chmod 755 "$tmp"
-mv -f "$tmp" "$BIN"   # atomic replace: a running akc is never left half-written
+# Atomic replace: a running akc is never left half-written. If $BIN was the
+# symlink older versions created, it's replaced by the binary itself.
+mv -f "$tmp" "$BIN"
 echo "==> Installed $BIN ($("$BIN" --version))"
 
-mkdir -p "$LINK_DIR"
-if [ -L "$LINK" ] || [ ! -e "$LINK" ]; then
-    ln -sf "$BIN" "$LINK"
-    echo "==> Linked $LINK -> $BIN"
-else
-    echo "!! $LINK exists and is not a symlink; left it alone. Run $BIN directly," >&2
-    echo "   or remove $LINK and run this again." >&2
+# Older versions kept the binary in ~/.akc/bin; it's no longer used.
+if [ -f "$AKC_HOME/bin/akc" ]; then
+    rm -f "$AKC_HOME/bin/akc"
+    rmdir "$AKC_HOME/bin" 2>/dev/null || true
+    echo "==> Removed the old binary in $AKC_HOME/bin"
 fi
 
 case ":$PATH:" in
-    *":$LINK_DIR:"*) ;;
-    *) echo "Add $LINK_DIR to your PATH, e.g.:  echo 'export PATH=\"$LINK_DIR:\$PATH\"' >> ~/.bashrc" ;;
+    *":$BIN_DIR:"*) ;;
+    *) echo "Add $BIN_DIR to your PATH, e.g.:  echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.bashrc" ;;
 esac
 echo "Done. Try: akc -h"

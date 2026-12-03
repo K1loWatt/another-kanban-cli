@@ -76,9 +76,9 @@ ROT_VERY_ROTTEN = 2.0
 
 def rot_label(rot: float) -> str:
     if rot < 0.5:
-        return "fresco"
+        return "fresh"
     if rot < 1.0:
-        return "pasándose"
+        return "going off"
     if rot < ROT_VERY_ROTTEN:
-        return "podrido"
-    return "muy podrido"
+        return "rotten"
+    return "very rotten"

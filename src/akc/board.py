@@ -45,7 +45,7 @@ def task_seq(task_id: str) -> int:
 
 def task_id_from_seq(seq: int) -> str:
     if not 1 <= seq <= MAX_TASK_SEQ:
-        raise ValueError(f"no quedan ids de tarea libres (máximo {MAX_TASK_SEQ})")
+        raise ValueError(f"no free task ids left (maximum {MAX_TASK_SEQ})")
     letter, number = divmod(seq - 1, 999)
     return f"{chr(ord('a') + letter)}{number + 1}"
 
@@ -95,7 +95,6 @@ class Board:
     def __init__(self, tasks_dir: Path) -> None:
         self.tasks_dir = tasks_dir
         storage.ensure_tasks_dir(tasks_dir)
-        objectives.ensure_default_objective(tasks_dir)
         self._migrate_task_objectives()
         self.renumbered = self._migrate_ids()
         self.renumbered_objectives = self._migrate_objective_ids()
@@ -172,11 +171,13 @@ class Board:
         return task_id_from_seq(seq)
 
     def _migrate_task_objectives(self) -> None:
+        """Las tareas sin objetivo van al primer objetivo activo. No se crea
+        ningún objetivo por defecto: si no hay ninguno, se quedan como están."""
         active = self.active_objectives()
-        default_name = active[0].name if active else objectives.DEFAULT_OBJECTIVE_NAME
-        storage.migrate_missing_objectives(
-            self.tasks_dir, storage.load_all_tasks(self.tasks_dir), default_name
-        )
+        if active:
+            storage.migrate_missing_objectives(
+                self.tasks_dir, storage.load_all_tasks(self.tasks_dir), active[0].name
+            )
 
     def reload(self) -> None:
         # Las tareas que no se pueden leer se saltan (y van al log); la CLI
@@ -288,7 +289,7 @@ class Board:
         o None si puede."""
         blocker = self.blocking_task(task)
         if blocker is not None:
-            return f"bloqueada por {blocker.id} «{blocker.title}»: termínala primero"
+            return f"blocked by {blocker.id} '{blocker.title}': finish that one first"
         return None
 
     # ── cambios ──────────────────────────────────────────────────────────
@@ -300,8 +301,8 @@ class Board:
         entrar en Refinadas y se borra al volver a Pendientes."""
         previous_status = self._status_seen.get(task.id)
         if previous_status != task.status:
-            logger.info("tarea %s: %s → %s", task.id,
-                        previous_status.value if previous_status else "nueva", task.status.value)
+            logger.info("task %s: %s → %s", task.id,
+                        previous_status.value if previous_status else "new", task.status.value)
         if task.status in (Status.DOING, Status.DONE) or (
             previous_status is not None and previous_status != task.status
         ):
@@ -351,16 +352,16 @@ class Board:
             task.completed_at = date.today()
         self.commit(task)
 
-    def refine_tasks(self, tasks: list[Task]) -> list[Task]:
-        """«Pasar a refinadas»: Pendientes → Refinadas."""
+    def set_status(self, tasks: list[Task], status: Status) -> list[Task]:
+        """Pasa las tareas a `status` (p. ej. backlog → refine)."""
         for task in tasks:
-            task.status = Status.REFINED
+            task.status = status
             self.commit(task)
         return tasks
 
     def start_tasks(self, tasks: list[Task]) -> tuple[list[Task], list[tuple[Task, str]]]:
         """Manda a doing las tareas dadas, en ese orden (el de los paneles).
-        Las bloqueadas se quedan en todo, con el motivo."""
+        Las bloqueadas se quedan en refine, con el motivo."""
         started: list[Task] = []
         skipped: list[tuple[Task, str]] = []
         for task in tasks:
@@ -392,8 +393,8 @@ class Board:
         for t in pool:
             if t.id.lower() == ref:
                 return t
-        hint = "" if include_archived else " (si está archivada: akc unarchive <id>)"
-        raise TaskNotFound(f"No hay ninguna tarea con id «{ref}»{hint}.")
+        hint = "" if include_archived else " (if it's archived: akc unarchive <id>)"
+        raise TaskNotFound(f"no task with id '{ref}'{hint}")
 
     def find_objective(self, ref: str, pool: list[Objective] | None = None) -> Objective:
         """Busca un objetivo por id (exacto) o por nombre (exacto o prefijo,
@@ -407,5 +408,5 @@ class Board:
         if len(matches) == 1:
             return matches[0]
         if not matches:
-            raise TaskNotFound(f"No hay ningún objetivo «{ref}».")
-        raise AmbiguousTask(f"«{ref}» es ambiguo: " + ", ".join(o.name for o in matches))
+            raise TaskNotFound(f"no objective '{ref}'")
+        raise AmbiguousTask(f"'{ref}' is ambiguous: " + ", ".join(o.name for o in matches))

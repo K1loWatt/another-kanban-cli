@@ -4,7 +4,8 @@ import json
 import os
 from pathlib import Path
 
-# Todo lo de akc vive en ~/.akc (o en $AKC_HOME): bin/akc, config.json y tasks/.
+# Los datos de akc viven en ~/.akc (o en $AKC_HOME): config.json, tasks/ y akc.log.
+# El binario va en ~/.local/bin/akc (scripts/install.sh).
 AKC_HOME = Path(os.environ.get("AKC_HOME") or (Path.home() / ".akc")).expanduser()
 CONFIG_PATH = AKC_HOME / "config.json"
 DEFAULT_TASKS_DIR = AKC_HOME / "tasks"

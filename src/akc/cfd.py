@@ -23,10 +23,10 @@ from .models import Task
 # texturas bien distintas (macizo, damero, rayado, punteado) en vez de
 # sombreados del mismo tipo, para que se distingan en blanco y negro.
 BANDS = [
-    ("Hecho", "█"),
-    ("En progreso", "▚"),
-    ("Refinadas", "╱"),
-    ("Pendientes", "·"),
+    ("done", "█"),
+    ("doing", "▚"),
+    ("refined", "╱"),
+    ("backlog", "·"),
 ]
 
 Y_AXIS_WIDTH = 6  # "  12 ┤"
@@ -141,9 +141,9 @@ def _date_labels(series: list[DayCounts], per_day: int, used_width: int) -> str:
 def legend(today: DayCounts) -> str:
     """Leyenda con cuántas tareas hay *ahora* en cada columna."""
     in_column = {
-        "Pendientes": today.arrived - today.refined,
-        "Refinadas": today.refined - today.started,
-        "En progreso": today.started - today.done,
-        "Hecho": today.done,
+        "backlog": today.arrived - today.refined,
+        "refined": today.refined - today.started,
+        "doing": today.started - today.done,
+        "done": today.done,
     }
     return "    ".join(f"{glyph} {name} {in_column[name]}" for name, glyph in reversed(BANDS))

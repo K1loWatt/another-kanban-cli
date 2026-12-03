@@ -1,7 +1,7 @@
 """akc: kanban por objetivos en la línea de órdenes. Texto plano, sin dependencias.
 
-Las tareas se editan con vim (el propio archivo .md). Los listados de refine,
-todo y doing usan el orden de los paneles de la TUI (`Board.sort_for_panels`).
+Las tareas se editan con vim (el propio archivo .md). Los listados de backlog,
+refine y doing usan el orden de los paneles de la TUI (`Board.sort_for_panels`).
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import logging
 import logging.handlers
 import os
 import math
+import re
 import shlex
 import shutil
 import subprocess
@@ -25,9 +26,7 @@ from .models import ACCEPTANCE_CRITERIA_MARKER, ServiceClass, Status, Task
 from .storage import DataError
 
 ERROR_PREFIX = "# ERROR: "
-# En la CLI "refined" se llama "todo" (en el archivo sigue siendo "refined",
-# como en la TUI).
-STATUS_NAMES = {Status.BACKLOG: "backlog", Status.REFINED: "todo",
+STATUS_NAMES = {Status.BACKLOG: "backlog", Status.REFINED: "refined",
                 Status.DOING: "doing", Status.DONE: "done"}
 STATUSES = [STATUS_NAMES[s] for s in STATUS_ORDER]
 TYPES = [c.value for c in ServiceClass]
@@ -62,13 +61,18 @@ class Invalid(Exception):
 
 
 def _open_editor(path: Path, line: int | None = None) -> bool:
-    cmd = [*shlex.split(config.get_editor()), str(path)]
-    if line and Path(cmd[0]).name in ("vim", "vi", "nvim"):
-        cmd.insert(1, f"+{line}")
+    editor = shlex.split(config.get_editor())
+    if Path(editor[0]).name in ("vim", "vi", "nvim"):
+        # «silent edit» en vez de pasar el archivo: así vim no enseña el
+        # mensaje «"/tmp/akc-.../x.md" 22L, 311B», que parece otro archivo.
+        escaped = str(path).replace("\\", "\\\\").replace(" ", "\\ ")
+        cmd = [*editor, "-c", f"silent edit {escaped}"] + (["-c", str(line)] if line else [])
+    else:
+        cmd = [*editor, str(path)]
     try:
         return subprocess.call(cmd) == 0
     except FileNotFoundError:
-        raise Error(f"no se encuentra el editor {cmd[0]} (cámbialo con AKC_EDITOR)")
+        raise Error(f"editor not found: {cmd[0]} (change it with AKC_EDITOR)")
 
 
 def _with_error(text: str, message: str) -> str:
@@ -77,11 +81,15 @@ def _with_error(text: str, message: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def edit_text(text: str, validate, line: int | None = None):
+def edit_text(text: str, validate, name: str, line: int | None = None):
     """Abre `text` en vim hasta que `validate` lo acepte; si no es válido se
-    reabre con el error en la primera línea. Salir con `:cq` cancela."""
+    reabre con el error en la primera línea. Salir con `:cq` cancela.
+
+    Se edita una copia (con el mismo nombre que la tarea) en una carpeta
+    temporal: la tarea de verdad solo se escribe cuando la copia es válida,
+    así nunca queda a medias ni con un error dentro."""
     with tempfile.TemporaryDirectory(prefix="akc-") as tmp:
-        path = Path(tmp) / "tarea.md"
+        path = Path(tmp) / name
         path.write_text(text, encoding="utf-8")
         while True:
             if not _open_editor(path, line):
@@ -96,29 +104,45 @@ def edit_text(text: str, validate, line: int | None = None):
                 line = 2
 
 
+def blocker_problem(board: Board, task: Task, ref: str) -> str | None:
+    """Qué falla en «blocked_by: ref» (None si vale): tiene que ser otra
+    tarea, sin archivar, del mismo objetivo."""
+    if not ref:
+        return None
+    blocker = next((t for t in board.tasks if t.id == ref.lower()), None)
+    if blocker is None:
+        return f"blocked_by: no task with id '{ref}'"
+    if blocker.id == task.id:
+        return "blocked_by: a task can't block itself"
+    if blocker.objective != task.objective:
+        return (f"blocked_by: {blocker.id} belongs to {blocker.objective}; it must be a task "
+                f"of {task.objective}")
+    return None
+
+
 def validate_task(board: Board, text: str, original: Task | None) -> Task:
     try:
         task = Task.from_markdown(text)
     except Exception as exc:
-        raise Invalid(f"no se puede leer la cabecera: {exc}")
+        raise Invalid(f"can't read the header: {exc}")
     task.title = task.title.strip()
     if not task.title or task.title == "Untitled":
-        raise Invalid("el título es obligatorio")
+        raise Invalid("the title is required")
     if not task.acceptance_criteria:
-        raise Invalid(f"el criterio de aceptación es obligatorio (debajo de «{ACCEPTANCE_CRITERIA_MARKER}»)")
+        raise Invalid(f"the acceptance criteria are required (below '{ACCEPTANCE_CRITERIA_MARKER}')")
     if task.service_class == ServiceClass.FIXED_DATE and not task.due_date:
-        raise Invalid("una tarea fixed_date necesita due_date (AAAA-MM-DD)")
+        raise Invalid("a fixed_date task needs a due_date (YYYY-MM-DD)")
     if original is None or task.objective != original.objective:
         names = {o.name.lower(): o.name for o in board.visible_objectives()}
         if task.objective.lower() not in names:
-            raise Invalid(f"objetivo desconocido «{task.objective}» (hay: {', '.join(names.values())})")
+            raise Invalid(f"unknown objective '{task.objective}' (there are: {', '.join(names.values())})")
         task.objective = names[task.objective.lower()]
     if original is not None:
         task.id, task.created_at, task.path = original.id, original.created_at, original.path
-    if task.blocked_by and not any(
-        t.id == task.blocked_by and t.objective == task.objective and t.id != task.id for t in board.tasks
-    ):
-        raise Invalid(f"blocked_by {task.blocked_by} no es una tarea del objetivo {task.objective}")
+    task.blocked_by = task.blocked_by.strip().lower()
+    problem = blocker_problem(board, task, task.blocked_by)
+    if problem:
+        raise Invalid(problem)
     new_status = task.status
     if new_status == Status.DOING and (original is None or original.status != Status.DOING):
         reason = board.cannot_start_reason(task)
@@ -134,30 +158,77 @@ def validate_task(board: Board, text: str, original: Task | None) -> Task:
 # ── preguntas al crear ───────────────────────────────────────────────────
 
 
+def shortcut_letters(options: list[str]) -> dict[str, int | None]:
+    """Una letra distinta para cada opción, como los atajos de un menú: la
+    inicial si está libre y, si otra opción ya la tiene, la siguiente letra
+    libre de su nombre (Salud → s, Sistema → i; doing → d, done → o).
+    Devuelve la posición de esa letra en el nombre (None si no queda ninguna)."""
+    used: set[str] = set()
+    out: dict[str, int | None] = {}
+    for o in options:
+        out[o] = None
+        for i, ch in enumerate(o):
+            if ch.isalnum() and ch.lower() not in used:
+                used.add(ch.lower())
+                out[o] = i
+                break
+    return out
+
+
+def match_option(raw: str, options: list[str]) -> str:
+    """El valor exacto, su letra de atajo («f» → fixed_date, «i» → Sistema si
+    Salud ya tiene la s) o el principio de una sola opción. Si no hay o hay
+    varias, ValueError."""
+    low = raw.strip().lower()
+    exact = [o for o in options if o.lower() == low]
+    if exact:
+        return exact[0]
+    if len(low) == 1:
+        for o, i in shortcut_letters(options).items():
+            if i is not None and o[i].lower() == low:
+                return o
+    found = [o for o in options if low and o.lower().startswith(low)]
+    if len(found) == 1:
+        return found[0]
+    if found:
+        raise ValueError(f"'{raw}' could be {', '.join(found)}: type more letters")
+    raise ValueError(f"choose one of: {', '.join(options)}")
+
+
+def option_hint(options: list[str]) -> str:
+    """Las opciones con su letra de atajo entre paréntesis:
+    (s)tandard, (f)ixed_date; (S)alud, S(i)stema; (d)oing, d(o)ne."""
+    out = []
+    for o, i in shortcut_letters(options).items():
+        out.append(o if i is None else f"{o[:i]}({o[i]}){o[i + 1:]}")
+    return ", ".join(out)
+
+
 def ask(label: str, *, options: list[str] | None = None, default: str = "",
         required: bool = False, convert=None):
-    """Pregunta por la terminal. Enter acepta el valor entre corchetes."""
-    hint = f" ({', '.join(options)})" if options else ""
+    """Pregunta por la terminal. Enter acepta el valor entre corchetes. Con
+    `options` basta con la letra entre paréntesis (o el principio del nombre)."""
+    hint = f" {option_hint(options)}" if options else ""
     shown = f" [{default}]" if default else ""
     while True:
         try:
             raw = input(f"{label}{hint}{shown}: ").strip() or default
         except EOFError:
-            raise Error("cancelado")
+            raise Error("cancelled")
         if "\ufffd" in raw:
-            print(red("  carácter no válido, vuelve a escribirlo", sys.stdout))
+            print(red("  invalid character, type it again", sys.stdout))
             continue
         if not raw:
             if required:
-                print(red("  obligatorio", sys.stdout))
+                print(red("  required", sys.stdout))
                 continue
             return None
         if options:
-            match = next((o for o in options if o.lower() == raw.lower()), None)
-            if match is None:
-                print(red(f"  elige una de: {', '.join(options)}", sys.stdout))
+            try:
+                raw = match_option(raw, options)
+            except ValueError as exc:
+                print(red(f"  {exc}", sys.stdout))
                 continue
-            raw = match
         if convert:
             try:
                 return convert(raw)
@@ -173,7 +244,7 @@ def parse_date(text: str) -> date:
             return datetime.strptime(text.strip(), fmt).date()
         except ValueError:
             pass
-    raise ValueError("formato DD/MM/AAAA, p. ej. 24/12/2026")
+    raise ValueError("use dd/mm/yyyy, e.g. 24/12/2026")
 
 
 def positive_int(text: str) -> int:
@@ -195,7 +266,7 @@ def parse_optional_date(text: str) -> date | str:
 def parse_priority(text: str) -> int:
     if text.isdigit() and 0 <= int(text) <= 5:
         return int(text)
-    raise ValueError("un número del 0 al 5")
+    raise ValueError("a number from 0 to 5")
 
 
 def priority_arg(text: str) -> int:
@@ -217,7 +288,7 @@ def pick(board: Board, listing: list[Task], refs: list[str], source: str) -> lis
     missing = [t for t in chosen if t.id not in {x.id for x in listing}]
     if missing:
         t = missing[0]
-        raise Error(f"la tarea {t.id} ({STATUS_NAMES[t.status]}) no está en «{source}»")
+        raise Error(f"task {t.id} ({STATUS_NAMES[t.status]}) is not in '{source}'")
     return [t for t in listing if t.id in ids]
 
 
@@ -231,21 +302,21 @@ def rot_text(board: Board, objective: str) -> str:
     if lane is None:
         return "-"
     if lane.is_paused:
-        return "apagado"
+        return "paused"
     return f"{round(lane.rot * 100)}% {wip_rules.rot_label(lane.rot)}"
 
 
 def print_table(headers: list[str], rows: list[list[str]], page: int = 1,
-                per_page: int = PER_PAGE, flex: int = 1, what: str = "tareas") -> None:
+                per_page: int = PER_PAGE, flex: int = 1, what: str = "tasks") -> None:
     """Tabla de columnas fijas con cabecera. Los anchos salen de todas las filas
     (no solo de la página), así no se mueven al cambiar de página. La columna
     `flex` (el título) se recorta para caber en la terminal."""
     if not rows:
-        print(f"(sin {what})")
+        print(f"(no {what})")
         return
     pages = max(1, math.ceil(len(rows) / per_page))
     if not 1 <= page <= pages:
-        raise Error(f"la página {page} no existe (hay {pages})")
+        raise Error(f"page {page} doesn't exist (there are {pages})")
     widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
     room = shutil.get_terminal_size((100, 24)).columns - sum(widths) + widths[flex] - 2 * (len(widths) - 1)
     widths[flex] = max(len(headers[flex]), min(widths[flex], room))
@@ -261,13 +332,23 @@ def print_table(headers: list[str], rows: list[list[str]], page: int = 1,
     print(line(headers))
     for row in rows[(page - 1) * per_page : page * per_page]:
         print(line(row))
-    if pages > 1:
-        more = f" · siguiente: --page {page + 1}" if page < pages else ""
-        print(f"página {page}/{pages} · {len(rows)} {what}{more}")
+    print(page_footer(page, pages, len(rows), what))
+
+
+def page_footer(page: int, pages: int, total: int, what: str) -> str:
+    """Siempre al pie de un listado: en qué página estás, cuántas hay y si
+    quedan más (y cómo verlas)."""
+    text = f"page {page}/{pages} · {total} {what}"
+    left = pages - page
+    if left:
+        text += f" · {left} more page{'s' if left > 1 else ''}, next: --page {page + 1}"
+    elif pages > 1:
+        text += " · last page"
+    return text
 
 
 def print_tasks(board: Board, tasks: list[Task], a, with_status: bool = False) -> None:
-    headers = ["ID", "TAREA"] + (["ESTADO"] if with_status else []) + ["OBJETIVO", "PODREDUMBRE"]
+    headers = ["ID", "TASK"] + (["STATUS"] if with_status else []) + ["OBJECTIVE", "ROT"]
     rows = [
         [t.id, t.title] + ([STATUS_NAMES[t.status]] if with_status else [])
         + [t.objective, rot_text(board, t.objective)]
@@ -284,12 +365,26 @@ def only_objective(board: Board, tasks: list[Task], a) -> list[Task]:
 
 
 def parse_status(value: str) -> Status:
-    value = value.strip().lower()
-    for status, name in STATUS_NAMES.items():
-        if value in (name, status.value):
-            return status
-    else:
-        raise Error(f"estado no válido: {value} (usa {', '.join(STATUSES)})")
+    """backlog, refined, doing, done, su letra (b, r, d, o) o su principio."""
+    try:
+        name = match_option(value, STATUSES)
+    except ValueError as exc:
+        raise Error(f"invalid status: {exc}")
+    return next(s for s, n in STATUS_NAMES.items() if n == name)
+
+
+def status_arg(text: str) -> str:
+    try:
+        return STATUS_NAMES[parse_status(text)]
+    except Error as exc:
+        raise argparse.ArgumentTypeError(str(exc))
+
+
+def type_arg(text: str) -> str:
+    try:
+        return match_option(text, TYPES)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid type: {exc}")
 
 
 # ── tareas ───────────────────────────────────────────────────────────────
@@ -300,7 +395,7 @@ def cmd_ls(board: Board, a) -> None:
     if a.objective:
         obj = board.find_objective(a.objective)
         lanes = [l for l in lanes if l.objective.id == obj.id]
-    statuses = [parse_status(a.status)] if a.status else STATUS_ORDER[: 4 if a.all else 3]
+    statuses = [parse_status(a.status)] if a.status else [s for s in STATUS_ORDER if a.all or s != Status.DONE]
     tasks = [
         t
         for lane in lanes
@@ -312,30 +407,20 @@ def cmd_ls(board: Board, a) -> None:
 
 
 # Cada orden lleva el nombre de la columna: sin ids lista esa columna; con
-# ids mete en ella tareas de la columna anterior (refine → todo → doing → done).
+# ids mete en ella tareas de la columna anterior
+# (backlog → refine → doing → done).
 
 
-def cmd_refine(board: Board, a) -> None:
+def cmd_backlog(board: Board, a) -> None:
     print_tasks(board, only_objective(board, board.panel_tasks(Status.BACKLOG), a), a)
 
 
-def cmd_todo(board: Board, a) -> None:
-    if not a.ids:
-        return print_tasks(board, only_objective(board, board.panel_tasks(Status.REFINED), a), a)
-    chosen = pick(board, board.panel_tasks(Status.BACKLOG), a.ids, "akc refine")
-    for t in board.refine_tasks(chosen):
-        print(f"{t.id}  todo  {t.title}")
+def cmd_refined(board: Board, a) -> None:
+    print_tasks(board, only_objective(board, board.panel_tasks(Status.REFINED), a), a)
 
 
 def cmd_doing(board: Board, a) -> None:
-    if not a.ids:
-        return print_tasks(board, only_objective(board, board.doing_tasks(), a), a)
-    started, skipped = board.start_tasks(
-        pick(board, board.panel_tasks(Status.REFINED), a.ids, "akc todo"))
-    for t in started:
-        print(f"{t.id}  doing  {t.title}")
-    for t, reason in skipped:
-        warn(f"{t.id}  no se puede empezar: {reason}")
+    print_tasks(board, only_objective(board, board.doing_tasks(), a), a)
 
 
 def done_tasks(board: Board) -> list[Task]:
@@ -346,11 +431,32 @@ def done_tasks(board: Board) -> list[Task]:
 
 
 def cmd_done(board: Board, a) -> None:
-    if not a.ids:
-        return print_tasks(board, only_objective(board, done_tasks(board), a), a)
-    for t in pick(board, board.doing_tasks(), a.ids, "akc doing"):
-        board.mark_done(t)
-        print(f"{t.id}  done  {t.title}")
+    print_tasks(board, only_objective(board, done_tasks(board), a), a)
+
+
+def cmd_move(board: Board, a) -> None:
+    """akc <id>... <estado>: mueve tareas de la columna anterior a <estado>
+    (backlog → refined → doing → done; refined → backlog para devolverlas)."""
+    target = parse_status(a.status)
+    if target == Status.REFINED:
+        for t in board.set_status(pick(board, board.panel_tasks(Status.BACKLOG), a.ids,
+                                       "akc backlog"), Status.REFINED):
+            print(f"{t.id}  refined  {t.title}")
+    elif target == Status.DOING:
+        started, skipped = board.start_tasks(
+            pick(board, board.panel_tasks(Status.REFINED), a.ids, "akc refined"))
+        for t in started:
+            print(f"{t.id}  doing  {t.title}")
+        for t, reason in skipped:
+            warn(f"{t.id}  can't start: {reason}")
+    elif target == Status.DONE:
+        for t in pick(board, board.doing_tasks(), a.ids, "akc doing"):
+            board.mark_done(t)
+            print(f"{t.id}  done  {t.title}")
+    else:
+        for t in board.set_status(pick(board, board.panel_tasks(Status.REFINED), a.ids,
+                                       "akc refined"), Status.BACKLOG):
+            print(f"{t.id}  backlog  {t.title}")
 
 
 FIELD_NAMES = ("title", "objective", "type", "priority", "due", "labels", "status",
@@ -376,9 +482,9 @@ def apply_flags(board: Board, task: Task, a) -> None:
     if given(a, "labels"):
         task.labels = [l.strip() for l in a.labels.split(",") if l.strip()]
     if given(a, "status"):
-        task.status = Status(a.status)
+        task.status = parse_status(a.status)
     if given(a, "blocked_by"):
-        task.blocked_by = a.blocked_by.strip()
+        task.blocked_by = a.blocked_by.strip().lower()
     if given(a, "description"):
         task.description = a.description.strip()
     if given(a, "criteria"):
@@ -396,47 +502,56 @@ def check(board: Board, task: Task, original: Task | None) -> Task:
 def cmd_new(board: Board, a) -> None:
     names = [o.name for o in board.visible_objectives()]
     if not names:
-        raise Error("no hay objetivos: crea uno con «akc objective add»")
+        raise Error("there are no objectives: create one with 'akc objective add'")
     active = board.active_objectives()
     task = Task(id=board.next_task_id(), title="")
     apply_flags(board, task, a)
     # Se pregunta solo lo que no se haya dado con flags (con -y, nada).
     asking = not a.yes
     if not given(a, "title"):
-        task.title = ask("Título", required=True) if asking else ""
+        task.title = ask("Title", required=True) if asking else ""
         if not task.title:
-            raise Error("falta el título (--title)")
+            raise Error("missing title (--title)")
     if not given(a, "objective"):
         default = active[0].name if active else names[0]
-        task.objective = ask("Objetivo", options=names, default=default) if asking else default
+        task.objective = ask("Objective", options=names, default=default) if asking else default
     if not given(a, "type") and asking:
-        task.service_class = ServiceClass(ask("Tipo", options=TYPES, default="standard"))
+        task.service_class = ServiceClass(ask("Type", options=TYPES, default="standard"))
     if not given(a, "priority") and asking:
-        task.priority = ask("Prioridad (0 = más alta … 5 = más baja)", default="3", convert=parse_priority)
+        task.priority = ask("Priority (0 = highest … 5 = lowest)", default="3", convert=parse_priority)
     if not given(a, "due") and asking:
         fixed = task.service_class == ServiceClass.FIXED_DATE
-        label = "Fecha límite (DD/MM/AAAA" + (", obligatoria)" if fixed else ", vacío = sin fecha)")
+        label = "Due date (dd/mm/yyyy" + (", required)" if fixed else ", empty = none)")
         task.due_date = ask(label, required=fixed, convert=parse_date)
     if not given(a, "labels") and asking:
-        labels = ask("Etiquetas (separadas por comas, vacío = ninguna)") or ""
+        labels = ask("Labels (comma separated, empty = none)") or ""
         task.labels = [l.strip() for l in labels.split(",") if l.strip()]
+    if not given(a, "blocked_by") and asking:
+        def blocker(ref: str) -> str:
+            problem = blocker_problem(board, task, ref)
+            if problem:
+                raise ValueError(problem)
+            return ref.lower()
+        task.blocked_by = ask(f"Blocked by (id of a task in {task.objective}, empty = none)",
+                              convert=blocker) or ""
     if not given(a, "status") and asking:
-        task.status = parse_status(ask("Estado", options=STATUSES, default="backlog"))
+        task.status = parse_status(ask("Status", options=STATUSES, default="backlog"))
     Board.apply_status(task, task.status)
 
     if given(a, "criteria"):
         saved = check(board, task, None)  # todo dado por flags: sin vim
     else:
-        # vim: descripción, criterio de aceptación y el resto (blocked_by, …)
+        # vim: descripción, criterio de aceptación y el resto
         head = task.to_markdown().split("\n---\n", 1)[0] + "\n---\n"
         text = f"{head}\n{task.description}\n\n{ACCEPTANCE_CRITERIA_MARKER}\n\n\n"
-        print("Abriendo vim: escribe la descripción y el criterio de aceptación (:wq guarda, :cq cancela)")
-        saved = edit_text(text, lambda t: validate_task(board, t, None), line=head.count("\n") + 2)
+        print("Opening vim: write the description and the acceptance criteria (:wq saves, :cq cancels)")
+        saved = edit_text(text, lambda t: validate_task(board, t, None), task.filename(),
+                          line=head.count("\n") + 2)
         if saved is None:
-            print("cancelado: no se ha creado")
+            print("cancelled: nothing created")
             return
     board.commit(saved)
-    print(f"{saved.id}  creada  {saved.title}")
+    print(f"{saved.id}  created  {saved.title}")
 
 
 def cmd_edit(board: Board, a) -> None:
@@ -448,12 +563,12 @@ def cmd_edit(board: Board, a) -> None:
         task = check(board, task, original)
     else:
         task = edit_text(original.path.read_text(encoding="utf-8"),
-                         lambda t: validate_task(board, t, original))
+                         lambda t: validate_task(board, t, original), original.path.name)
         if task is None:
-            print("cancelado: sin cambios")
+            print("cancelled: no changes")
             return
     board.commit(task)
-    print(f"{task.id}  guardada  {task.title}")
+    print(f"{task.id}  saved  {task.title}")
 
 
 def cmd_show(board: Board, a) -> None:
@@ -472,14 +587,14 @@ def cmd_archive(board: Board, a) -> None:
     for ref in a.ids:
         task = board.find_task(ref)
         board.archive(task)
-        print(f"{task.id}  archivada  {task.title}")
+        print(f"{task.id}  archived  {task.title}")
 
 
 def cmd_unarchive(board: Board, a) -> None:
     for ref in a.ids:
         task = board.find_task(ref, include_archived=True)
         board.unarchive(task)
-        print(f"{task.id}  desarchivada  {task.title}")
+        print(f"{task.id}  unarchived  {task.title}")
 
 
 def cmd_metrics(board: Board, a) -> None:
@@ -489,7 +604,7 @@ def cmd_metrics(board: Board, a) -> None:
     tasks = [t for t in board.tasks + board.archived_done if t.objective in names]
     start = cfd.first_day(tasks)
     if start is None:
-        print("sin tareas")
+        print("(no tasks)")
         return
     today = date.today()
     max_days = max(1, a.width - cfd.Y_AXIS_WIDTH)
@@ -507,11 +622,11 @@ def cmd_objective_ls(board: Board, a) -> None:
     shown = board.visible_objectives()
     if a.all:
         shown += [o for o in board.all_objectives() if o.is_closed]
-    states = {"active": "activo", "paused": "apagado", "closed": "cerrado"}
+    states = {"active": "active", "paused": "paused", "closed": "closed"}
     rows = [[o.id, o.name, f"P{o.priority}", states.get(o.status, o.status),
              rot_text(board, o.name) if o.is_active else "-"] for o in shown]
-    print_table(["ID", "OBJETIVO", "PRIORIDAD", "ESTADO", "PODREDUMBRE"], rows, per_page=10**6,
-                flex=1, what="objetivos")
+    print_table(["ID", "OBJECTIVE", "PRIORITY", "STATE", "ROT"], rows, a.page, a.per_page,
+                flex=1, what="objectives")
 
 
 def cmd_objective_tasks(board: Board, a) -> None:
@@ -522,9 +637,9 @@ def cmd_objective_tasks(board: Board, a) -> None:
 
 def cmd_objective_add(board: Board, a) -> None:
     if any(o.name.lower() == a.name.lower() for o in board.all_objectives() if not o.is_deleted):
-        raise Error(f"ya existe el objetivo {a.name}")
+        raise Error(f"objective {a.name} already exists")
     o = objectives.add_objective(board.tasks_dir, a.name, a.description, a.reason or "", a.priority)
-    print(f"{o.id}  {o.name}  creado")
+    print(f"{o.id}  {o.name}  created")
 
 
 def cmd_objective_state(board: Board, a) -> None:
@@ -569,14 +684,14 @@ def due_of(r: recurring.RecurringTask) -> date:
 def find_repetitive(board: Board, ref: str) -> recurring.RecurringTask:
     item = next((r for r in load_repetitive(board) if r.id == ref), None)
     if item is None:
-        raise Error(f"no hay ninguna repetitiva con id {ref} (míralos con «akc repetitive»)")
+        raise Error(f"no repetitive task with id {ref} (see them with 'akc repetitive')")
     return item
 
 
 def cmd_repetitive_ls(board: Board, a) -> None:
-    rows = [[r.id, r.name, due_of(r).strftime("%d/%m/%Y"), f"{r.interval_days} días"]
+    rows = [[r.id, r.name, due_of(r).strftime("%d/%m/%Y"), f"{r.interval_days} days"]
             for r in sorted(load_repetitive(board), key=due_of)]
-    print_table(["ID", "NOMBRE", "VENCE", "CADA"], rows, per_page=10**6, what="repetitivas")
+    print_table(["ID", "NAME", "DUE", "EVERY"], rows, a.page, a.per_page, what="repetitive tasks")
 
 
 def cmd_repetitive_add(board: Board, a) -> None:
@@ -586,7 +701,7 @@ def cmd_repetitive_add(board: Board, a) -> None:
         id=str(max((int(r.id) for r in items if is_numeric_id(r.id)), default=0) + 1),
     )
     recurring.save_recurring_tasks(board.tasks_dir, items + [item])
-    print(f"{item.id}  {item.name}  cada {item.interval_days} días")
+    print(f"{item.id}  {item.name}  every {item.interval_days} days")
 
 
 def cmd_repetitive_done(board: Board, a) -> None:
@@ -594,14 +709,14 @@ def cmd_repetitive_done(board: Board, a) -> None:
     for ref in a.ids:
         item = find_repetitive(board, ref)
         recurring.mark_done(board.tasks_dir, item.id, when)
-        print(f"{item.id}  hecha el {when.strftime('%d/%m/%Y')}  {item.name}")
+        print(f"{item.id}  done on {when.strftime('%d/%m/%Y')}  {item.name}")
 
 
 def cmd_repetitive_rm(board: Board, a) -> None:
     for ref in a.ids:
         item = find_repetitive(board, ref)
         recurring.remove_recurring_task(board.tasks_dir, item.id)
-        print(f"{item.id}  quitada  {item.name}")
+        print(f"{item.id}  removed  {item.name}")
 
 
 # ── ajustes ──────────────────────────────────────────────────────────────
@@ -614,12 +729,25 @@ def cmd_settings_ls(board: Board, a) -> None:
 
 def cmd_settings_set(board: Board, a) -> None:
     if a.key != "tasks_dir":
-        raise Error(f"ajuste desconocido: {a.key} (el único es tasks_dir)")
+        raise Error(f"unknown setting: {a.key} (the only one is tasks_dir)")
     config.save_tasks_dir(Path(a.value).expanduser())
     print(f"tasks_dir={Path(a.value).expanduser()}")
 
 
 # ── help and parser (help text in English) ──────────────────────────────
+
+MOVE_HELP = """\
+Move tasks to the next column. Usually written without "move":
+akc <id>... <status>.
+
+  refined   from the backlog list (akc backlog)
+  doing     from the refined list (akc refined); blocked ones stay
+  done      from the doing list (akc doing)
+  backlog   from the refined list, to send them back
+
+The tasks are processed in the order of their list. If one of them isn't in
+that list, none is moved. To move a task anywhere: akc mv <id> <status>.
+"""
 
 ID_HELP = "task id: the letter and number on the left of every listing (e.g. a12)"
 OBJ_HELP = "objective id (first column of akc objective) or name"
@@ -631,27 +759,33 @@ MAIN_HELP = """\
 Objective-based kanban. Every task is a markdown file; tasks are created and
 edited with vim.
 
-Workflow (one command per column):
-  refine --todo <id>--> todo --doing <id>--> doing --done <id>--> done
+Workflow:
+  backlog --akc <id> refined--> refined --akc <id> doing--> doing
+          --akc <id> done--> done
 
 Tasks are referred to by <id>: a letter and up to 3 digits (a1, a12, b7...),
-shown on the left of every listing; give several to move them in one go.
-refine, todo and doing list tasks in the board's priority order: first the ones
-with a due date; then the most neglected ("rotten") objective and, on a tie,
-the highest-priority objective; then the nearest due date; then the task's own
-priority.
+shown on the left of every listing. To move tasks: akc <id>... <status>
+(several ids at once; its letter is enough: b, r, d = doing, o = done).
+backlog, refined and doing list tasks in the board's priority order:
+first the ones with a due date; then the most neglected ("rotten") objective
+and, on a tie, the highest-priority objective; then the nearest due date; then
+the task's own priority.
 
 Workflow commands:
-  refine                      list backlog tasks to refine, in order
-  todo [<id>...]              list todo tasks in order / move <id>s from the
-                              refine list to todo
-  doing [<id>...]             list doing tasks in order / start <id>s from the
-                              todo list (blocked ones stay in todo)
-  done [<id>...]              list done tasks, newest first / finish <id>s from
-                              the doing list
+  backlog                     list backlog tasks, in order
+  refined                     list refined tasks (ready to do), in order;
+                              alias: refine
+  doing                       list doing tasks, in order
+  done                        list done tasks, newest first
+  <id>... refined             move tasks from the backlog list to refined
+  <id>... doing               start tasks from the refined list (blocked ones
+                              stay in refined)
+  <id>... done                finish tasks from the doing list
+  <id>... backlog             send refined tasks back to the backlog
 
-  Listings show ID  TAREA  OBJETIVO  PODREDUMBRE (how rotten the objective is:
-  100% = a full deadline without finishing anything), 20 per page. Options:
+  Listings show ID  TASK  OBJECTIVE  ROT (how rotten the objective is:
+  100% = a full deadline without finishing anything), 20 per page. Every
+  listing ends with "page X/Y" and how many pages are left. Options:
   -o <objective> (only that objective), --page <n>, --per-page <n>.
 
 Task commands:
@@ -687,12 +821,12 @@ options:
 
 MAIN_EXAMPLES = """\
 examples:
-  akc refine                  show the tasks to refine, in order
-  akc todo a12 a15            move tasks a12 and a15 (from refine) to todo
-  akc todo                    show todo tasks in order
-  akc doing a15               start task a15 (from todo)
+  akc backlog                 show the backlog, in order
+  akc a12 a15 refined         move tasks a12 and a15 (from backlog) to refined
+  akc refined                 show refined tasks, in order
+  akc a15 doing               start task a15 (from refined)
   akc doing                   show what's in progress
-  akc done a15 a16            finish tasks a15 and a16 (from doing)
+  akc a15 a16 done            finish tasks a15 and a16 (from doing)
   akc done                    show finished tasks
   akc new                     create a task
   akc edit a12 -p 1           set task a12's priority to 1
@@ -790,41 +924,40 @@ def build_parser() -> argparse.ArgumentParser:
             s.add_argument("-o", "--objective", metavar="<objective>",
                            help="only list this objective's tasks")
         s.add_argument("--page", type=positive_int, default=1, metavar="<n>",
-                       help=f"page to show ({PER_PAGE} tasks per page by default)")
+                       help=f"page to show ({PER_PAGE} rows per page by default)")
         s.add_argument("--per-page", type=positive_int, default=PER_PAGE, metavar="<n>",
-                       help=f"tasks per page (default {PER_PAGE})")
+                       help=f"rows per page (default {PER_PAGE})")
 
-    # workflow: cada orden es una columna
-    s = add(sub, "refine", cmd_refine,
-            "List backlog tasks ready to refine (not blocked, from active objectives),\n"
-            "in priority order. Move them on with: akc todo <id>...",
-            "examples:\n  akc refine\n  akc refine -o Web\n  akc refine --page 2")
+    # workflow: una orden por columna para listar; akc <id>... <estado> para mover
+    s = add(sub, "backlog", cmd_backlog,
+            "List backlog tasks (not blocked, from active objectives), in priority\n"
+            "order. Move them on with: akc <id>... refined",
+            "examples:\n  akc backlog\n  akc backlog -o Web\n  akc backlog --page 2")
     listing_flags(s)
-    s = add(sub, "todo", cmd_todo,
-            "Without <id>s: list todo tasks in priority order.\n"
-            "With <id>s: move those tasks from the refine list (akc refine) to todo.",
-            "examples:\n  akc todo\n  akc todo -o Web --page 2\n  akc todo a12 a15")
-    ids(s, False, "id of a task in the refine list (akc refine); several allowed")
+    s = add(sub, "refined", cmd_refined,
+            "List refined tasks (ready to do), in priority order.\n"
+            "Move them on with: akc <id>... doing. Alias: akc refine.",
+            "examples:\n  akc refined\n  akc refine -o Web", aliases=["refine"])
     listing_flags(s)
     s = add(sub, "doing", cmd_doing,
-            "Without <id>s: list doing tasks in priority order.\n"
-            "With <id>s: start those tasks from the todo list (akc todo), in that\n"
-            "order; blocked ones (blocked_by an unfinished task) stay in todo and the\n"
-            "reason is shown.",
-            "examples:\n  akc doing\n  akc doing -o Web\n  akc doing a15 a16")
-    ids(s, False, "id of a task in the todo list (akc todo); several allowed")
+            "List doing tasks, in priority order. Finish them with: akc <id>... done",
+            "examples:\n  akc doing\n  akc doing -o Web")
     listing_flags(s)
     s = add(sub, "done", cmd_done,
-            "Without <id>s: list done tasks, newest first (archived ones aren't shown).\n"
-            "With <id>s: mark those tasks from the doing list (akc doing) as done.",
-            "examples:\n  akc done\n  akc done --page 2\n  akc done a15 a16")
-    ids(s, False, "id of a task in the doing list (akc doing); several allowed")
+            "List done tasks, newest first (archived ones aren't shown).",
+            "examples:\n  akc done\n  akc done --page 2")
     listing_flags(s)
+    s = add(sub, "move", cmd_move, MOVE_HELP,
+            "examples:\n  akc a12 refined\n  akc a12 a15 doing\n  akc a15 done\n"
+            "  akc a12 r          (the letter is enough: b, r, d = doing, o = done)",
+            usage="akc <id>... <status>")
+    s.add_argument("ids", nargs="+", metavar="<id>", help=ID_HELP + "; several allowed")
+    s.add_argument("status", metavar="<status>", help=option_hint(STATUSES))
 
     # tasks
     s = add(sub, "ls", cmd_ls,
             "List the tasks of every objective (done ones only with -a), grouped by\n"
-            "objective. Columns: ID  TAREA  ESTADO  OBJETIVO  PODREDUMBRE.",
+            "objective. Columns: ID  TASK  STATUS  OBJECTIVE  ROT.",
             "examples:\n  akc ls\n  akc ls -o Web\n  akc ls -s doing\n  akc ls -a --page 2")
     s.add_argument("-o", "--objective", metavar="<objective>", help="only this objective's tasks (id or name)")
     s.add_argument("-s", "--status", metavar="<status>", help=f"only this status: {', '.join(STATUSES)}")
@@ -835,24 +968,26 @@ def build_parser() -> argparse.ArgumentParser:
         g = s.add_argument_group("field flags" + (" (only the ones you pass change)" if editing else ""))
         g.add_argument("--title", metavar="<text>", help="title")
         g.add_argument("-o", "--objective", metavar="<objective>", help="objective id or name")
-        g.add_argument("--type", choices=TYPES, metavar="<type>", help="type: " + ", ".join(TYPES))
+        g.add_argument("--type", type=type_arg, metavar="<type>",
+                       help="type: " + option_hint(TYPES) + " (the letter is enough)")
         g.add_argument("-p", "--priority", type=priority_arg, metavar="<0-5>",
                        help="priority: 0 = highest … 5 = lowest")
         g.add_argument("--due", type=parse_optional_date, metavar="<dd/mm/yyyy>",
                        help='due date ("" removes it)')
         g.add_argument("--labels", metavar="<a,b>", help='comma-separated labels ("" removes them)')
-        g.add_argument("-s", "--status", choices=STATUSES, metavar="<status>",
-                       help="status: " + ", ".join(STATUSES))
+        g.add_argument("-s", "--status", type=status_arg, metavar="<status>",
+                       help="status: " + option_hint(STATUSES))
         g.add_argument("--blocked-by", metavar="<id>",
                        help='id of the task (same objective) blocking it ("" removes it)')
         g.add_argument("-d", "--description", metavar="<text>", help="description")
         g.add_argument("-c", "--criteria", metavar="<text>", help="acceptance criteria")
 
     s = add(sub, "new", cmd_new, aliases=["add"], description=
-            "Create a task. Asks for title, objective, type, priority, due date, labels\n"
-            "and status (Enter accepts the value in brackets), then opens vim to write\n"
-            "the description, the acceptance criteria (required) and any other field,\n"
-            "such as blocked_by. :wq saves, :cq cancels.\n\n"
+            "Create a task. Asks for title, objective, type, priority, due date, labels,\n"
+            "blocked by (id of a task of the same objective) and status (Enter accepts\n"
+            "the value in brackets; for options the letter in parentheses is enough),\n"
+            "then opens vim to write the description and the acceptance criteria\n"
+            "(required). :wq saves, :cq cancels.\n\n"
             "Fields passed as flags are not asked. With -y nothing is asked (missing\n"
             "fields take their default). With -c/--criteria vim is not opened.\n\n"
             "Types: standard; fixed_date (needs a due date); expedite (urgent);\n"
@@ -877,6 +1012,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  akc edit a12\n"
             "  akc edit a12 -p 1 --due 24/12/2026\n"
             '  akc edit a12 --title "New title" --labels bug,prod\n'
+            '  akc edit a12 --blocked-by a7\n'
             '  akc edit a12 --due "" --blocked-by ""',
             usage="akc edit <id> [<field flags>]")
     s.add_argument("id", metavar="<id>", help=ID_HELP)
@@ -888,7 +1024,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = add(sub, "mv", cmd_mv,
             f"Change a task's status to one of: {', '.join(STATUSES)}.\n"
             "A blocked task (blocked_by an unfinished task) can't move to doing.",
-            "examples:\n  akc mv a12 todo\n  akc mv a12 backlog")
+            "examples:\n  akc mv a12 refine\n  akc mv a12 backlog")
     s.add_argument("id", metavar="<id>", help=ID_HELP)
     s.add_argument("status", metavar="<status>", help=", ".join(STATUSES))
 
@@ -901,7 +1037,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = add(sub, "metrics", cmd_metrics,
             "Cumulative flow diagram: for each day, how many tasks were in each status\n"
-            "(bottom to top: done █, doing ▚, todo ╱, backlog ·). A band that keeps\n"
+            "(bottom to top: done █, doing ▚, refined ╱, backlog ·). A band that keeps\n"
             "growing is where work piles up. Default: every active objective.",
             "examples:\n  akc metrics\n  akc metrics -d 30 -W 120 -H 20\n  akc metrics -o Web")
     s.add_argument("-d", "--days", type=int, metavar="<days>", help="days to show")
@@ -913,13 +1049,15 @@ def build_parser() -> argparse.ArgumentParser:
     op = add(sub, "objective", cmd_objective_ls, OBJECTIVE_HELP, OBJECTIVE_EXAMPLES,
              usage="akc objective [<subcommand>] [<args>]", aliases=["obj"])
     op.add_argument("-a", "--all", action="store_true", help=argparse.SUPPRESS)
+    listing_flags(op, objective=False)
     osub = op.add_subparsers(metavar="<subcommand>", help=argparse.SUPPRESS, prog="akc objective")
     s = add(osub, "ls", cmd_objective_ls, "List objectives: id  name  priority  state  rot.",
             "examples:\n  akc objective ls\n  akc objective ls -a")
     s.add_argument("-a", "--all", action="store_true", help="include closed objectives")
+    listing_flags(s, objective=False)
     s = add(osub, "tasks", cmd_objective_tasks,
             "List one objective's tasks, grouped by status (done ones only with -a).\n"
-            "Columns: ID  TAREA  ESTADO  OBJETIVO  PODREDUMBRE. Same as akc ls -o <objective>.",
+            "Columns: ID  TASK  STATUS  OBJECTIVE  ROT. Same as akc ls -o <objective>.",
             "examples:\n  akc objective tasks 2\n  akc obj tasks Web -s doing\n"
             "  akc obj tasks 2 -a --page 2")
     s.add_argument("ref", metavar="<objective>", help=OBJ_HELP)
@@ -953,9 +1091,11 @@ def build_parser() -> argparse.ArgumentParser:
     # repetitive
     rp = add(sub, "repetitive", cmd_repetitive_ls, REPETITIVE_HELP, REPETITIVE_EXAMPLES,
              usage="akc repetitive [<subcommand>] [<args>]")
+    listing_flags(rp, objective=False)
     rsub = rp.add_subparsers(metavar="<subcommand>", help=argparse.SUPPRESS, prog="akc repetitive")
-    add(rsub, "ls", cmd_repetitive_ls, "List repetitive tasks, most urgent first.",
-        "example:\n  akc repetitive ls")
+    s = add(rsub, "ls", cmd_repetitive_ls, "List repetitive tasks, most urgent first.",
+            "examples:\n  akc repetitive ls\n  akc repetitive ls --page 2")
+    listing_flags(s, objective=False)
     s = add(rsub, "add", cmd_repetitive_add, "Add a repetitive task.",
             'example:\n  akc repetitive add "Clean bathroom" 14')
     s.add_argument("name", metavar="<name>", help="name (quote it if it has spaces)")
@@ -1024,13 +1164,27 @@ class Parser(argparse.ArgumentParser):
 
     def error(self, message: str):
         self.print_usage(sys.stderr)
-        log.warning("uso incorrecto: %s", message)
+        log.warning("bad usage: %s", message)
         self.exit(2, red(f"{self.prog}: error: {message}") + "\n")
+
+
+TASK_REF = re.compile(r"[a-zA-Z][0-9]{1,3}")
+
+
+def with_move(args: list[str]) -> list[str]:
+    """«akc a12 doing» es «akc move a12 doing»: si lo primero que no es una
+    opción global es un id de tarea, se le pone delante «move»."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] == "--tasks-dir" else 1
+    if i < len(args) and TASK_REF.fullmatch(args[i]):
+        return args[:i] + ["move"] + args[i:]
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     setup_logging()
-    args = sys.argv[1:] if argv is None else argv
+    args = with_move(sys.argv[1:] if argv is None else list(argv))
     log.info("akc %s %s", __version__, " ".join(args))
     try:
         # Edición de línea en las preguntas: el retroceso borra caracteres
@@ -1050,11 +1204,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         board = Board(config.get_tasks_dir(a.tasks_dir))
         for path in board.broken:
-            warn(f"aviso: no se puede leer {path.name}, se ignora (detalles en {config.LOG_PATH})")
+            warn(f"warning: can't read {path.name}, skipped (details in {config.LOG_PATH})")
         if board.renumbered:
-            print(f"(se han dado ids nuevos a {board.renumbered} tarea(s): una letra y un número)", file=sys.stderr)
+            print(f"(gave new ids to {board.renumbered} task(s): a letter and a number)", file=sys.stderr)
         if board.renumbered_objectives:
-            print(f"(se han dado ids numéricos a {board.renumbered_objectives} objetivo(s))",
+            print(f"(gave numeric ids to {board.renumbered_objectives} objective(s))",
                   file=sys.stderr)
         a.func(board, a)
     except (Error, TaskNotFound, AmbiguousTask, DataError) as exc:
@@ -1064,8 +1218,8 @@ def main(argv: list[str] | None = None) -> int:
         print()
         return 130
     except Exception as exc:  # nada debe acabar en un traceback: al log y en rojo
-        log.exception("fallo inesperado")
-        print(red(f"error: {exc} (detalles en {config.LOG_PATH})"), file=sys.stderr)
+        log.exception("unexpected failure")
+        print(red(f"error: {exc} (details in {config.LOG_PATH})"), file=sys.stderr)
         return 1
     return 0
 
